@@ -66,6 +66,7 @@ class TradeListenerTest {
         session = new TradeSession(a, b, 1);
         when(trades.sessionOf(a)).thenReturn(session);
         bukkit = mockStatic(Bukkit.class);
+        bukkit.when(Bukkit::getPluginManager).thenReturn(mock(org.bukkit.plugin.PluginManager.class));
         bukkit.when(() -> Bukkit.getPlayer(a.getUniqueId())).thenReturn(a);
         bukkit.when(() -> Bukkit.getPlayer(b.getUniqueId())).thenReturn(b);
     }
@@ -352,8 +353,16 @@ class TradeListenerTest {
         Assertions.assertEquals("wait", listener.leaveProfile(a, false));
         verify(trades).cancel(session);
         verify(trades).forgetRequests(a.getUniqueId());
-        verify(trades, never()).profileClosed(any());
         Assertions.assertNull(listener.leaveProfile(a, true));
-        verify(trades).profileClosed(a);
+    }
+
+    @Test void nothingIsHandedOverWhileSavesFail() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(trades.deliveryWaits(a)).thenReturn(true);
+        TradeListener.deliverOwed(plugin, a, true);
+        verify(trades, never()).deliver(any());
+        verify(plugin.messages()).send(a, "still-saving");
     }
 }

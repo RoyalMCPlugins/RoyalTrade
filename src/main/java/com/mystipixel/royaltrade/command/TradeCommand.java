@@ -3,6 +3,7 @@ package com.mystipixel.royaltrade.command;
 import com.mystipixel.royaltrade.RoyalTradePlugin;
 import com.mystipixel.royaltrade.api.TradeAcceptEvent;
 import com.mystipixel.royaltrade.api.TradeRequestEvent;
+import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
 import com.mystipixel.royaltrade.trade.TradeSession;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
@@ -69,6 +70,11 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
         if (args[0].equalsIgnoreCase("toggle")) {
             boolean nowBlocking = plugin.toggles().toggle(player.getUniqueId());
             plugin.messages().send(player, nowBlocking ? "toggle-on" : "toggle-off");
+            return true;
+        }
+
+        if (SkyblockProfiles.isDown()) {
+            plugin.messages().send(player, "trading-closed");
             return true;
         }
 

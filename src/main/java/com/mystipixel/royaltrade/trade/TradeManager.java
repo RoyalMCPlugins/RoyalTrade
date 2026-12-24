@@ -10,6 +10,7 @@ import java.util.logging.Logger;
 import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
+import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -17,6 +18,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,8 +75,8 @@ public final class TradeManager {
     private final Map<UUID, Long> savesDue = new HashMap<>();
     // players whose offer changed since the last escrow write; their save waits for the next one
     private final Set<UUID> staged = new HashSet<>();
-    // players whose last save failed or could not be confirmed
-    private final Set<UUID> saveFailed = new HashSet<>();
+    // players whose saves are being followed; the newest visit of each
+    private final Map<UUID, Visit> visits = new HashMap<>();
     // set at shutdown; a save answered after that may arrive on another thread and is ignored
     private volatile boolean closed;
     private boolean writeWindowOpen;
@@ -247,8 +249,11 @@ public final class TradeManager {
         }
         UUID id = player.getUniqueId();
         long mark = escrow.mark();
-        if (skyblockSave.canConfirm()) {
-            skyblockSave.saveNowAsync(id).thenAccept(saved -> onMainThread(() -> saveAnswered(player, mark, saved)));
+        Visit visit = visitOf(player);
+        visit.saving++;
+        // a disabled RoyalSkyblock answers false: the row it restores later is older than this change
+        if (skyblockSave.canConfirm() || SkyblockProfiles.isDown()) {
+            skyblockSave.saveNowAsync(id).thenAccept(saved -> onMainThread(() -> saveAnswered(visit, mark, saved)));
             return;
         }
         // a RoyalSkyblock that can't confirm a write: ask for the save and trust it
@@ -260,7 +265,36 @@ public final class TradeManager {
                     + " with escrow.", e);
         }
         skyblockSave.saveNow(id);
-        saveAnswered(player, mark, true);
+        saveAnswered(visit, mark, true);
+    }
+
+    // one stay of a player on the server. A relog starts a new one, so an answer to a save from before never
+    // decides about items handed over since
+    private static final class Visit {
+        final Player player;
+        // items handed over up to this mark belong to an earlier visit
+        final long since;
+        long until;
+        int saving;
+        boolean left;
+        // the last answer was a failed save
+        boolean failed;
+        boolean retrying;
+
+        Visit(Player player, long since) {
+            this.player = player;
+            this.since = since;
+        }
+    }
+
+    private Visit visitOf(Player player) {
+        Visit last = visits.get(player.getUniqueId());
+        if (last != null && last.player == player) {
+            return last;
+        }
+        Visit visit = new Visit(player, last == null ? 0L : last.until);
+        visits.put(player.getUniqueId(), visit);
+        return visit;
     }
 
     private void onMainThread(Runnable task) {
@@ -274,35 +308,35 @@ public final class TradeManager {
         }
     }
 
-    private void saveAnswered(Player player, long mark, boolean saved) {
-        UUID id = player.getUniqueId();
+    private void saveAnswered(Visit visit, long mark, boolean saved) {
+        visit.saving--;
         if (closed) {
             return;
         }
+        UUID id = visit.player.getUniqueId();
         if (saved) {
-            saveFailed.remove(id);
-            if (escrow.settle(id, mark)) {
+            visit.failed = false;
+            if (escrow.settle(id, visit.since, mark)) {
                 scheduleWrite();
             }
-            return;
+        } else {
+            visit.failed = true;
+            if (visit.saving == 0 && !visit.left && escrow.isUnsettled(id) && !visit.retrying) {
+                visit.retrying = true;
+                scheduler.later(() -> retrySave(visit), SAVE_RETRY_TICKS);
+            }
         }
-        if (!escrow.isUnsettled(id)) {
-            return;
-        }
-        if (Bukkit.getPlayer(id) != player) {
-            // their last save failed, so they come back with the inventory from before the items
-            saveFailed.remove(id);
-            escrow.oweUnsettled(id);
-        } else if (saveFailed.add(id)) {
-            scheduler.later(() -> retrySave(player), SAVE_RETRY_TICKS);
+        if (visit.left && visit.saving == 0) {
+            // every save of that visit is answered; what none of them stored is missing when they come back
+            escrow.oweUnsettled(id, visit.since, visit.until);
+            visits.remove(id, visit);
         }
     }
 
-    private void retrySave(Player player) {
-        UUID id = player.getUniqueId();
-        // a quit in between had its own save
-        if (Bukkit.getPlayer(id) == player && saveFailed.remove(id) && escrow.isUnsettled(id)) {
-            savePlayer(player);
+    private void retrySave(Visit visit) {
+        visit.retrying = false;
+        if (!visit.left) {
+            saveUnsettled(visit.player);
         }
     }
 
@@ -312,19 +346,37 @@ public final class TradeManager {
     }
 
     /**
-     * The player's inventory is being saved for the last time (a quit, or a profile change that can't
-     * wait), so an earlier save that failed gets its answer from that one.
+     * Whether a player's owed items must wait: their saves are failing, or RoyalSkyblock is off, so what they
+     * get now might be gone the next time they join.
      */
-    public void leaving(Player player) {
-        if (escrow.isUnsettled(player.getUniqueId())) {
+    public boolean deliveryWaits(Player player) {
+        Visit visit = visits.get(player.getUniqueId());
+        return SkyblockProfiles.isDown() || visit != null && visit.player == player && visit.failed;
+    }
+
+    /** Ask for a save if the player has items that are not known to be saved. */
+    public void saveUnsettled(Player player) {
+        if (isSaving(player)) {
             savePlayer(player);
         }
     }
 
-    /** The player's old profile is being saved with everything handed over so far, and closed. */
-    public void profileClosed(Player player) {
-        if (escrow.settle(player.getUniqueId(), escrow.mark())) {
-            scheduleWrite();
+    /** The player is quitting. The last save decides whether they still have what was handed to them. */
+    public void leaving(Player player) {
+        UUID id = player.getUniqueId();
+        if (escrow.isUnsettled(id)) {
+            // dropped, stored or spent items exist elsewhere now and must not be owed again
+            List<ItemStack> carried = new ArrayList<>(Arrays.asList(player.getInventory().getContents()));
+            carried.add(player.getItemOnCursor());
+            escrow.keepOnly(id, carried);
+        }
+        Visit visit = visitOf(player);
+        visit.left = true;
+        visit.until = escrow.mark();
+        if (escrow.isUnsettled(id)) {
+            savePlayer(player);
+        } else if (visit.saving == 0) {
+            visits.remove(id, visit);
         }
     }
 
@@ -344,10 +396,11 @@ public final class TradeManager {
     public void close() {
         closed = true;
         for (UUID player : escrow.unsettled()) {
-            if (saveFailed.contains(player)) {
-                escrow.oweUnsettled(player);
+            Visit visit = visits.get(player);
+            if (visit != null && visit.failed) {
+                escrow.oweUnsettled(player, 0L, escrow.mark());
             } else {
-                escrow.settle(player, escrow.mark());
+                escrow.settle(player, 0L, escrow.mark());
             }
         }
     }
@@ -482,8 +535,11 @@ public final class TradeManager {
         if (session.state() != TradeSession.State.SETTLING) {
             return Failure.NOT_SETTLING;             // a listener ended the trade
         }
-        if (settle.isCancelled()) {
+        if (settle.isCancelled() || SkyblockProfiles.isDown()) {
             return Failure.STOPPED;
+        }
+        if (!pa.isOnline() || !pb.isOnline() || pa.isDead() || pb.isDead()) {
+            return Failure.OFFLINE;                  // a listener can do that too
         }
         // EconGuard again since a player can be flagged mid-trade
         if (!econGuard.allow(pa) || !econGuard.allow(pb)) {
@@ -572,8 +628,8 @@ public final class TradeManager {
             session.markCompleted();
         } catch (RuntimeException | LinkageError e) {
             Failure held = holdRecovery(session, attempt, e);
-            leaving(pa);
-            leaving(pb);
+            saveUnsettled(pa);
+            saveUnsettled(pb);
             return held;
         }
         savePlayer(pa);

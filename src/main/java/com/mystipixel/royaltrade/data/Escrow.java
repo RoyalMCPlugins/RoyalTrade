@@ -162,25 +162,66 @@ public final class Escrow {
         return handedOver.containsKey(player);
     }
 
-    /** The player's inventory is saved with everything handed over up to {@code mark}. True if that changed anything. */
-    public boolean settle(UUID player, long mark) {
-        List<HandedOver> mine = handedOver.get(player);
-        if (mine == null || !mine.removeIf(entry -> entry.mark() <= mark)) {
-            return false;
-        }
-        stageHandedOver(player);
-        return true;
+    /**
+     * The player's inventory is saved with everything handed over after {@code since}, up to {@code mark}.
+     * True if that changed anything.
+     */
+    public boolean settle(UUID player, long since, long mark) {
+        return !remove(player, since, mark).isEmpty();
     }
 
-    /** The player left and their inventory was never saved with these items, so they are owed them again. */
-    public void oweUnsettled(UUID player) {
-        List<HandedOver> mine = handedOver.remove(player);
+    /** The player left without a save that holds these items, so they are owed them again. */
+    public void oweUnsettled(UUID player, long since, long mark) {
+        if (owe(player, remove(player, since, mark))) {
+            save();
+        }
+    }
+
+    private List<ItemStack> remove(UUID player, long since, long mark) {
+        List<HandedOver> mine = handedOver.get(player);
+        if (mine == null) {
+            return List.of();
+        }
+        List<ItemStack> removed = new ArrayList<>();
+        mine.removeIf(entry -> {
+            boolean match = entry.mark() > since && entry.mark() <= mark;
+            if (match) {
+                removed.add(entry.stack());
+            }
+            return match;
+        });
+        if (!removed.isEmpty()) {
+            stageHandedOver(player);
+        }
+        return removed;
+    }
+
+    /** Forget handed-over items the player no longer carries. */
+    public void keepOnly(UUID player, List<ItemStack> carried) {
+        List<HandedOver> mine = handedOver.get(player);
         if (mine == null) {
             return;
         }
-        owe(player, mine.stream().map(HandedOver::stack).toList());
+        int[] amounts = carried.stream().mapToInt(stack -> stack == null ? 0 : stack.getAmount()).toArray();
+        for (ListIterator<HandedOver> it = mine.listIterator(); it.hasNext(); ) {
+            HandedOver entry = it.next();
+            int found = 0;
+            for (int i = 0; i < amounts.length && found < entry.stack().getAmount(); i++) {
+                if (amounts[i] > 0 && entry.stack().isSimilar(carried.get(i))) {
+                    int take = Math.min(amounts[i], entry.stack().getAmount() - found);
+                    amounts[i] -= take;
+                    found += take;
+                }
+            }
+            if (found == 0) {
+                it.remove();
+            } else if (found < entry.stack().getAmount()) {
+                ItemStack rest = entry.stack().clone();
+                rest.setAmount(found);
+                it.set(new HandedOver(rest, entry.mark()));
+            }
+        }
         stageHandedOver(player);
-        save();
     }
 
     public Set<UUID> unsettled() {

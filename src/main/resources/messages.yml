@@ -59,6 +59,8 @@ returned-partial: "&eSome of your trade items did not fit. Make room, then type 
 claim-blocked: "&eYou can't take trade items on this profile. They keep waiting: switch profile, then type &f/trade claim&e."
 # Shown when a RoyalSkyblock profile change has to wait for a trade's items to be saved.
 still-saving: "&cYour trade items are still being saved. Try again in a moment."
+# While RoyalSkyblock is installed but not running.
+trading-closed: "&cTrading is closed right now. Try again later."
 claim-nothing: "&7No trade items are waiting for you."
 
 # Sent when EconGuard refuses a trade.

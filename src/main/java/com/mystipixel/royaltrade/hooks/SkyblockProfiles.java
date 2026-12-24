@@ -3,6 +3,7 @@ package com.mystipixel.royaltrade.hooks;
 import com.mystipixel.royaltrade.api.TradeAcceptEvent;
 import com.mystipixel.royaltrade.api.TradeRequestEvent;
 import com.mystipixel.royaltrade.api.TradeSettleEvent;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.Event;
@@ -84,6 +85,15 @@ public final class SkyblockProfiles implements Listener {
         }
         boolean leaving = listen(loader, "ProfilePreSwitchEvent", this::onLeaving);
         announcesProfiles = listen(loader, "ProfileSwitchEvent", event -> handler.entered(player(event))) && leaving;
+    }
+
+    /**
+     * RoyalSkyblock is installed but not running, so inventories are not the ones players get back once it is.
+     * Trading stays closed until then.
+     */
+    public static boolean isDown() {
+        Plugin skyblock = Bukkit.getPluginManager().getPlugin(PLUGIN);
+        return skyblock != null && !skyblock.isEnabled();
     }
 
     private void disconnect() {

@@ -32,6 +32,8 @@ import java.util.UUID;
  */
 public final class TradeListener implements Listener {
 
+    private static final long DELIVERY_RETRY_TICKS = 200L;
+
     private final RoyalTradePlugin plugin;
 
     // windows we closed on purpose; keyed to the exact window so a flag whose close never came
@@ -238,8 +240,7 @@ public final class TradeListener implements Listener {
             cancel(session, player, true);
         }
         if (forced) {
-            plugin.trades().profileClosed(player);
-            return null;
+            return null;                         // enterProfile follows up on the saves
         }
         return plugin.trades().isSaving(player) ? plugin.messages().raw("still-saving") : null;
     }
@@ -248,6 +249,8 @@ public final class TradeListener implements Listener {
     public void enterProfile(Player player) {
         // an older RoyalSkyblock only tells afterwards, so requests are dropped here too
         plugin.trades().forgetRequests(player.getUniqueId());
+        // RoyalSkyblock writes in order: once a save asked for now is confirmed, the old profile is written too
+        plugin.trades().saveUnsettled(player);
         if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
         }
@@ -278,6 +281,10 @@ public final class TradeListener implements Listener {
         if (Bukkit.getPlayer(player.getUniqueId()) != player) {
             return;
         }
+        if (plugin.trades().deliveryWaits(player)) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), DELIVERY_RETRY_TICKS);
+            return;
+        }
         deliverOwed(plugin, player, false);
     }
 
@@ -300,6 +307,12 @@ public final class TradeListener implements Listener {
             // still loading: enterProfile comes when it is done
             if (claimed || plugin.profiles().profileLoaded(player)) {
                 plugin.messages().send(player, "claim-blocked");
+            }
+            return;
+        }
+        if (plugin.trades().deliveryWaits(player)) {
+            if (claimed) {
+                plugin.messages().send(player, "still-saving");
             }
             return;
         }

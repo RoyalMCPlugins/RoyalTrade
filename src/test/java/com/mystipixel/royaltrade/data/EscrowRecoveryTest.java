@@ -1,6 +1,7 @@
 package com.mystipixel.royaltrade.data;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;
@@ -12,6 +13,8 @@ import static org.mockito.Mockito.*;
 
 class EscrowRecoveryTest {
     @TempDir Path root;
+    Escrow opened;
+    @AfterEach void close() { if (opened != null) opened.close(); }     // a late write would race the folder's deletion
     @Test void startupLeavesPaymentHeldSessionInEscrowButSweepsOrdinarySession() throws Exception {
         UUID held = UUID.randomUUID(), ordinary = UUID.randomUUID(), owner = UUID.randomUUID();
         Path folder = Files.createDirectory(root.resolve("data"));
@@ -98,6 +101,7 @@ class EscrowRecoveryTest {
     private Escrow open() throws Exception {
         var store = new Escrow(Files.createDirectory(root.resolve("data")).toFile(), Logger.getLogger("test"), Runnable::run);
         store.load(Set.of());
+        opened = store;
         return store;
     }
     @Test void itemsHandedOverStayOnRecordUntilTheSaveThatHoldsThem() throws Exception {
@@ -106,10 +110,10 @@ class EscrowRecoveryTest {
         store.handOver(owner, List.of(stack(3)));
         long mark = store.mark();
         store.handOver(owner, List.of(stack(5)));            // after the save was asked for
-        assertTrue(store.settle(owner, mark));
+        assertTrue(store.settle(owner, 0, mark));
         assertTrue(store.isUnsettled(owner));
-        assertFalse(store.settle(owner, mark));
-        store.oweUnsettled(owner);
+        assertFalse(store.settle(owner, 0, mark));
+        store.oweUnsettled(owner, 0, store.mark());
         assertEquals(List.of(5), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
         assertFalse(store.isUnsettled(owner));
     }
@@ -119,7 +123,7 @@ class EscrowRecoveryTest {
         store.handOver(owner, List.of(stack(3)));
         store.handOver(owner, List.of(stack(5)));
         store.takenBack(owner, stack(4));
-        store.oweUnsettled(owner);
+        store.oweUnsettled(owner, 0, store.mark());
         assertEquals(List.of(4), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
         store.takenBack(owner, stack(1));                    // nothing on record: nothing to drop
         assertFalse(store.isUnsettled(owner));
@@ -136,7 +140,19 @@ class EscrowRecoveryTest {
         store.queue(owner, List.of(stack(3), stack(5)));
         assertEquals(6, store.deliver(player));
         assertEquals(List.of(2), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
-        store.oweUnsettled(owner);
+        store.oweUnsettled(owner, 0, store.mark());
         assertEquals(List.of(2, 3, 3), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
+    }
+
+    @Test void whatThePlayerNoLongerCarriesIsNotOwedAgain() throws Exception {
+        Escrow store = open();
+        UUID owner = UUID.randomUUID();
+        store.handOver(owner, List.of(stack(3), stack(5)));
+        store.keepOnly(owner, Arrays.asList(null, stack(4)));
+        store.oweUnsettled(owner, 0, store.mark());
+        assertEquals(List.of(3, 1), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
+        store.handOver(owner, List.of(stack(3)));
+        store.keepOnly(owner, List.of());
+        assertFalse(store.isUnsettled(owner));
     }
 }
