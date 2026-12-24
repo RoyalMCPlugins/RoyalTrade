@@ -1,6 +1,7 @@
 package com.mystipixel.royaltrade.trade;
 
 import com.mystipixel.royaltrade.data.*;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royaltrade.hooks.*;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -12,6 +13,7 @@ import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -22,7 +24,7 @@ class TradeManagerTest {
     Escrow escrow;
     TradeLog log;
     EconGuardHook guard;
-    SkyblockSaveHook skyblock;
+    SkyblockSave skyblock;
     TradeManager manager;
     Player a, b;
     TradeSession session;
@@ -33,7 +35,7 @@ class TradeManagerTest {
     @BeforeEach void setup() {
         economy = mock(EconomyHook.class); escrow = mock(Escrow.class);
         log = mock(TradeLog.class); guard = mock(EconGuardHook.class);
-        skyblock = mock(SkyblockSaveHook.class);
+        skyblock = mock(SkyblockSave.class);
         journal = new PaymentJournal(folder.resolve("payments"), java.util.logging.Logger.getLogger("test"));
         manager = new TradeManager(economy, escrow, log, guard, skyblock, journal, (task, ticks) -> scheduled.add(task),
                 java.util.logging.Logger.getLogger("test"));
@@ -44,6 +46,9 @@ class TradeManagerTest {
         Inventory probe = mock(Inventory.class);
         when(probe.addItem(any(ItemStack[].class))).thenReturn(new HashMap<>());
         bukkit.when(() -> Bukkit.createInventory(null, 36)).thenReturn(probe);
+        bukkit.when(Bukkit::getPluginManager).thenReturn(mock(org.bukkit.plugin.PluginManager.class));
+        bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+        when(escrow.handTo(any(), any())).thenCallRealMethod();
         when(economy.has(any(), anyDouble())).thenReturn(true);
         when(economy.withdraw(any(), anyDouble())).thenReturn(true);
         when(economy.deposit(any(), anyDouble())).thenReturn(true);
@@ -67,6 +72,7 @@ class TradeManagerTest {
         when(p.isOnline()).thenReturn(true);
         PlayerInventory inv = mock(PlayerInventory.class);
         when(p.getInventory()).thenReturn(inv);
+        when(inv.getContents()).thenReturn(new ItemStack[41]);
         when(inv.getStorageContents()).thenReturn(new ItemStack[36]);
         when(inv.addItem(any(ItemStack[].class))).thenReturn(new HashMap<>());
         return p;
@@ -79,7 +85,7 @@ class TradeManagerTest {
         verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
         verifyNoInteractions(log);
         verify(guard, never()).trade(any(), any(), anyDouble(), anyDouble(), anyList(), anyList());
-        verifyNoInteractions(skyblock);
+        verify(skyblock, never()).saveNow(a.getUniqueId(), b.getUniqueId());
     }
     @Test void failedRefundCannotBeRetriedAsANewChargeOrCancelledForItems() {
         when(economy.withdraw(b, 20)).thenReturn(false);
@@ -101,19 +107,24 @@ class TradeManagerTest {
         verify(b.getInventory()).addItem(any(ItemStack[].class));
     }
     @Test void settledTradeSavesBothSkyblockProfilesAfterTheReceiptCloses() {
+        UUID ida = a.getUniqueId();
         doAnswer(call -> {
             assertEquals(TradeSession.State.COMPLETED, session.state());
             assertTrue(journal.pending().isEmpty(), "profile saved while the receipt was still open");
             verify(b.getInventory()).addItem(any(ItemStack[].class));
             return null;
-        }).when(skyblock).saveNow(any(UUID[].class));
+        }).when(skyblock).saveNow(ida);
+        when(escrow.isDurable()).thenReturn(true);           // no save before the first debit
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
-        verify(skyblock).saveNow(a.getUniqueId(), b.getUniqueId());
+        verify(skyblock).saveNow(a.getUniqueId());
+        verify(skyblock).saveNow(b.getUniqueId());
     }
     @Test void heldTradeDoesNotSaveSkyblockProfiles() {
+        when(escrow.isDurable()).thenReturn(true);
         when(economy.deposit(b, 10)).thenReturn(false);
+        when(economy.withdraw(a, 20)).thenReturn(false);
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
-        verifyNoInteractions(skyblock);
+        verify(skyblock, never()).saveNow(any(UUID[].class));
     }
     @Test void successfulRefundAllowsFreshAttemptWithoutDoubleCharging() {
         when(economy.withdraw(b, 20)).thenReturn(false, true);
@@ -126,20 +137,57 @@ class TradeManagerTest {
         verify(economy).deposit(a, 20);
         assertTrue(journal.pending().isEmpty());
     }
-    @Test void secondCreditFailureHoldsBothPlayersAcrossRestart() {
+    @Test void aRefusedFirstCreditRefundsBothDebitsAndLetsThemConfirmAgain() {
+        when(economy.deposit(a, 20)).thenReturn(false);
+        assertEquals(TradeManager.Failure.ECONOMY_ERROR, manager.commit(session));
+        verify(economy).deposit(a, 10); verify(economy).deposit(b, 20);
+        verify(economy, never()).withdraw(a, 20);
+        assertTrue(journal.pending().isEmpty());
+        assertFalse(manager.needsRecovery(a)); assertFalse(manager.needsRecovery(b));
+        assertEquals(TradeSession.State.SETTLING, session.state());
+        verify(escrow, never()).release(any());
+    }
+    @Test void aRefusedSecondCreditTakesBackTheFirstAndRefundsBothDebits() {
         when(economy.deposit(b, 10)).thenReturn(false);
+        assertEquals(TradeManager.Failure.ECONOMY_ERROR, manager.commit(session));
+        InOrder order = inOrder(economy);
+        order.verify(economy).deposit(b, 10);
+        order.verify(economy).withdraw(a, 20);
+        order.verify(economy).deposit(a, 10);
+        order.verify(economy).deposit(b, 20);
+        assertTrue(journal.pending().isEmpty());
+        assertFalse(manager.needsRecovery(b));
+        assertEquals(1, session.a().offered().size());
+        verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
+    }
+    @Test void aRefusedRefundAfterARefusedCreditStillHolds() {
+        when(economy.deposit(a, 20)).thenReturn(false);
+        when(economy.deposit(b, 20)).thenReturn(false);
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        assertEquals("REJECTED", journal.pending().values().iterator().next().getProperty("leg.refund-b.status"));
+        assertTrue(manager.needsRecovery(a));
+    }
+    @Test void aRefusedReversalHoldsBothPlayersAcrossRestart() {
+        when(economy.deposit(b, 10)).thenReturn(false);
+        when(economy.withdraw(a, 20)).thenReturn(false);
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
         var record = journal.pending().values().iterator().next();
         assertEquals("SUCCESS", record.getProperty("leg.credit-a.status"));
         assertEquals("REJECTED", record.getProperty("leg.credit-b.status"));
+        assertEquals("REJECTED", record.getProperty("leg.reverse-a.status"));
         journal.close();
         PaymentJournal reopened = new PaymentJournal(folder.resolve("payments"), java.util.logging.Logger.getLogger("test"));
-        TradeManager restarted = new TradeManager(economy, escrow, log, guard, mock(SkyblockSaveHook.class),
+        TradeManager restarted = new TradeManager(economy, escrow, log, guard, mock(SkyblockSave.class),
                 reopened, (task, ticks) -> { }, java.util.logging.Logger.getLogger("test"));
         reopened.close();
         assertTrue(restarted.needsRecovery(a)); assertTrue(restarted.inTrade(b));
         assertThrows(IllegalStateException.class, () -> restarted.open(a, b));
         verify(escrow, never()).release(any());
+    }
+    @Test void anIncompatibleEconomyIsHeldLikeAnyUnknownOutcome() {
+        when(economy.withdraw(b, 20)).thenThrow(new NoSuchMethodError("withdrawPlayer"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        assertTrue(manager.needsRecovery(a));
     }
     @Test void thrownProviderOutcomeIsHeldWithoutBlindRefundOrRetry() {
         when(economy.withdraw(a, 10)).thenThrow(new IllegalStateException("unknown outcome"));
@@ -236,13 +284,112 @@ class TradeManagerTest {
         assertFalse(manager.hasRequest(c, a, 60_000));
         assertFalse(manager.hasRequest(b, c, 60_000));
     }
-    @Test void completionSavesBothInventoriesBeforeReleasingEscrow() {
+    @Test void deliveredItemsStayOnRecordUntilTheirNewOwnerIsSaved() {
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
-        InOrder order = inOrder(b.getInventory(), a, b, escrow);
+        InOrder order = inOrder(b.getInventory(), escrow, b);
         order.verify(b.getInventory()).addItem(any(ItemStack[].class));
-        order.verify(a).saveData();
-        order.verify(b).saveData();
+        order.verify(escrow).handOver(eq(b.getUniqueId()), argThat(items -> items.size() == 1));
         order.verify(escrow).release(any());
+        order.verify(escrow).flush();
+        order.verify(b).saveData();
+        order.verify(escrow).settle(eq(b.getUniqueId()), anyLong(), anyLong());
+    }
+    private CompletableFuture<Boolean> confirmedSaves(Player player) {
+        when(skyblock.canConfirm()).thenReturn(true);
+        when(skyblock.saveNowAsync(any())).thenReturn(new CompletableFuture<>());
+        CompletableFuture<Boolean> answer = new CompletableFuture<>();
+        when(skyblock.saveNowAsync(player.getUniqueId())).thenReturn(answer);
+        return answer;
+    }
+    @Test void aProfileThatIsStillBeingWrittenKeepsTheItemsOnRecord() {
+        CompletableFuture<Boolean> answer = confirmedSaves(b);
+        when(escrow.isDurable()).thenReturn(true);
+        when(escrow.mark()).thenReturn(7L);
+        assertEquals(TradeManager.Failure.NONE, manager.commit(session));
+        verify(escrow, never()).settle(any(), anyLong(), anyLong());
+        verify(b, never()).saveData();                       // the profile row is what counts
+        answer.complete(true);
+        verify(escrow).settle(b.getUniqueId(), 0L, 7L);
+    }
+    @Test void aFailedProfileSaveIsTriedAgain() {
+        CompletableFuture<Boolean> answer = confirmedSaves(b);
+        when(escrow.isUnsettled(b.getUniqueId())).thenReturn(true);
+        manager.cancel(session);
+        scheduled.clear();
+        answer.complete(false);
+        verify(escrow, never()).oweUnsettled(any(), anyLong(), anyLong());
+        when(skyblock.saveNowAsync(b.getUniqueId())).thenReturn(CompletableFuture.completedFuture(true));
+        runScheduled();
+        verify(escrow).settle(eq(b.getUniqueId()), anyLong(), anyLong());
+    }
+    @Test void aPlayerWhoseLastSaveFailedIsOwedTheItems() {
+        CompletableFuture<Boolean> first = confirmedSaves(b);
+        UUID idb = b.getUniqueId();
+        when(escrow.isUnsettled(idb)).thenReturn(true);
+        when(escrow.mark()).thenReturn(4L);
+        manager.cancel(session);
+        CompletableFuture<Boolean> last = new CompletableFuture<>();
+        when(skyblock.saveNowAsync(idb)).thenReturn(last);
+        manager.leaving(b);
+        first.complete(false);                               // the quit's own save may still hold the items
+        verify(escrow, never()).oweUnsettled(any(), anyLong(), anyLong());
+        last.complete(false);
+        verify(escrow).oweUnsettled(idb, 0L, 4L);
+    }
+    @Test void aSaveRefusedDuringTheQuitCountsAsTheLastOne() {
+        confirmedSaves(b);
+        UUID idb = b.getUniqueId();
+        when(escrow.isUnsettled(idb)).thenReturn(true);
+        when(skyblock.saveNowAsync(idb)).thenReturn(CompletableFuture.completedFuture(false));
+        manager.leaving(b);                                  // still found by Bukkit.getPlayer
+        verify(escrow).oweUnsettled(eq(idb), anyLong(), anyLong());
+    }
+    @Test void owedItemsWaitWhileRoyalSkyblockIsOff() {
+        assertFalse(manager.deliveryWaits(b));
+        org.bukkit.plugin.PluginManager plugins = mock(org.bukkit.plugin.PluginManager.class);
+        org.bukkit.plugin.Plugin off = mock(org.bukkit.plugin.Plugin.class);
+        when(plugins.getPlugin("RoyalSkyblock")).thenReturn(off);
+        bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
+        assertTrue(manager.deliveryWaits(b));
+        assertEquals(TradeManager.Failure.STOPPED, manager.commit(session));
+    }
+    @Test void anAnswerFromBeforeARelogOnlyCoversThatVisit() {
+        CompletableFuture<Boolean> old = confirmedSaves(b);
+        UUID idb = b.getUniqueId();
+        when(escrow.isUnsettled(idb)).thenReturn(true);
+        when(escrow.mark()).thenReturn(4L);
+        manager.leaving(b);
+        Player again = player("b");
+        when(again.getUniqueId()).thenReturn(idb);
+        CompletableFuture<Boolean> now = new CompletableFuture<>();
+        when(skyblock.saveNowAsync(idb)).thenReturn(now);
+        when(escrow.mark()).thenReturn(6L);
+        manager.saveUnsettled(again);
+        now.complete(true);
+        verify(escrow).settle(idb, 4L, 6L);
+        old.complete(false);
+        verify(escrow).oweUnsettled(idb, 0L, 4L);
+    }
+    @Test void shutdownTrustsTheFinalSaveUnlessSavingWasFailing() {
+        CompletableFuture<Boolean> answer = confirmedSaves(b);
+        UUID ida = a.getUniqueId(), idb = b.getUniqueId();
+        when(escrow.isUnsettled(idb)).thenReturn(true);
+        when(escrow.unsettled()).thenReturn(Set.of(ida, idb));
+        manager.cancel(session);
+        answer.complete(false);
+        manager.close();
+        verify(escrow).settle(eq(ida), anyLong(), anyLong());
+        verify(escrow).oweUnsettled(eq(idb), anyLong(), anyLong());
+    }
+    @Test void anotherPluginCanStopTheTradeBeforeAnythingMoves() {
+        org.bukkit.plugin.PluginManager plugins = mock(org.bukkit.plugin.PluginManager.class);
+        bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
+        doAnswer(call -> { ((com.mystipixel.royaltrade.api.TradeSettleEvent) call.getArgument(0)).setCancelled(true); return null; })
+                .when(plugins).callEvent(any());
+        assertEquals(TradeManager.Failure.STOPPED, manager.commit(session));
+        verify(economy, never()).withdraw(any(), anyDouble());
+        assertTrue(journal.pending().isEmpty());
+        assertEquals(1, session.a().offered().size());
     }
     @Test void settlementWaitsForEscrowOnDiskBeforeTheFirstDebit() {
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
@@ -272,17 +419,17 @@ class TradeManagerTest {
         order.verify(economy).withdraw(a, 10);
         verify(a, times(2)).saveData();
     }
-    @Test void anItemTakenBackIsSavedThenDroppedFromEscrowBeforeTheFirstDebit() {
+    @Test void anItemTakenBackIsKeptApartFromTheOfferUntilItsOwnerIsSaved() {
         ItemStack back = mock(ItemStack.class);
         manager.returnedTo(a, back);
         manager.persist(session);
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
         InOrder order = inOrder(escrow, a, economy);
-        order.verify(escrow).hold(any(), argThat(offers -> offers.get(a.getUniqueId()).contains(back)));
-        order.verify(escrow).flush();
-        order.verify(a).saveData();
+        order.verify(escrow).handOver(a.getUniqueId(), List.of(back));
         order.verify(escrow).hold(any(), argThat(offers -> !offers.get(a.getUniqueId()).contains(back)));
         order.verify(escrow).flush();
+        order.verify(a).saveData();
+        order.verify(escrow).settle(eq(a.getUniqueId()), anyLong(), anyLong());
         order.verify(economy).withdraw(a, 10);
     }
     @Test void anEscrowThatCannotReachDiskMovesNothing() {
@@ -309,12 +456,34 @@ class TradeManagerTest {
         assertFalse(journal.pending().isEmpty());
         assertTrue(manager.needsRecovery(a));
     }
-    @Test void cancelSavesTheReturnedInventoryBeforeReleasingEscrow() {
+    @Test void cancelKeepsTheReturnedItemsOnRecordUntilTheirOwnerIsSaved() {
         manager.cancel(session);
         InOrder order = inOrder(a.getInventory(), a, escrow);
         order.verify(a.getInventory()).addItem(any(ItemStack[].class));
-        order.verify(a).saveData();
+        order.verify(escrow).handOver(eq(a.getUniqueId()), argThat(items -> items.size() == 1));
         order.verify(escrow).release(any());
+        order.verify(a).saveData();
+        order.verify(escrow).settle(eq(a.getUniqueId()), anyLong(), anyLong());
+    }
+    @Test void aPlayerWhoDiedWithTheWindowOpenIsOwedTheirOfferInsteadOfLosingIt() {
+        when(a.isDead()).thenReturn(true);
+        manager.cancel(session);
+        verify(a.getInventory(), never()).addItem(any(ItemStack[].class));
+        verify(escrow).queue(eq(a.getUniqueId()), argThat(items -> items.size() == 1));
+        InOrder order = inOrder(escrow);
+        order.verify(escrow).queue(eq(a.getUniqueId()), any());
+        order.verify(escrow).release(any());
+    }
+    @Test void aDeadPlayerStopsSettlementBeforeAnythingMoves() {
+        when(b.isDead()).thenReturn(true);
+        assertEquals(TradeManager.Failure.OFFLINE, manager.commit(session));
+        verify(economy, never()).withdraw(any(), anyDouble());
+        verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
+    }
+    @Test void cancelAlsoSavesTheSkyblockProfiles() {
+        manager.cancel(session);
+        verify(skyblock).saveNow(a.getUniqueId());
+        verify(skyblock).saveNow(b.getUniqueId());
     }
     private void runScheduled() {
         List<Runnable> due = List.copyOf(scheduled);
@@ -342,11 +511,15 @@ class TradeManagerTest {
         manager.persist(session);
         verify(escrow, times(1)).saveStaged();               // one write for both sides
         verify(a, never()).saveData();
+        verify(skyblock, never()).saveNow(any(UUID[].class));
         landWrite(1L);
         InOrder order = inOrder(escrow, a);
         order.verify(escrow).saveStaged();
         order.verify(a).saveData();
         verify(b).saveData();
+        // RoyalSkyblock replaces the vanilla file on join, so its profile row has to follow too
+        verify(skyblock).saveNow(a.getUniqueId());
+        verify(skyblock).saveNow(b.getUniqueId());
     }
     @Test void aBurstOfChangesIsTwoEscrowWritesAndOneSaveEach() {
         when(escrow.saveStaged()).thenReturn(1L, 2L);
@@ -388,15 +561,15 @@ class TradeManagerTest {
         verify(a, times(1)).saveData();
     }
     @Test void escrowKeepsAnItemTakenBackUntilItsOwnerIsSaved() {
-        ItemStack back = mock(ItemStack.class);
         when(escrow.saveStaged()).thenReturn(1L, 2L);
-        manager.returnedTo(a, back);
+        when(escrow.settle(eq(a.getUniqueId()), anyLong(), anyLong())).thenReturn(true);
+        manager.returnedTo(a, mock(ItemStack.class));
         manager.persist(session);
-        verify(escrow).stage(any(), argThat(offers -> offers.get(a.getUniqueId()).contains(back)));
+        verify(escrow, never()).settle(any(), anyLong(), anyLong());
         landWrite(1L);
         InOrder order = inOrder(a, escrow);
         order.verify(a).saveData();
-        order.verify(escrow).stage(any(), argThat(offers -> !offers.get(a.getUniqueId()).contains(back)));
+        order.verify(escrow).settle(eq(a.getUniqueId()), anyLong(), anyLong());
         runScheduled();
         verify(escrow, times(2)).saveStaged();
     }
@@ -427,5 +600,44 @@ class TradeManagerTest {
         verifyNoInteractions(economy);
         assertTrue(journal.pending().isEmpty());
         assertEquals(1, session.a().offered().size());
+    }
+    @Test void aResolvedHoldFreesBothPlayersAndMovesNoMoney() {
+        when(economy.withdraw(a, 10)).thenThrow(new IllegalStateException("unknown outcome"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        UUID id = manager.idOf(session);
+        UUID receipt = manager.holds().keySet().iterator().next();
+        clearInvocations(economy);
+        manager.resolve(receipt, Escrow.Held.RETURN, "admin", "checked");
+        verify(escrow).settleHeld(id, a.getUniqueId(), b.getUniqueId(), Escrow.Held.RETURN);
+        verifyNoInteractions(economy);
+        assertTrue(manager.holds().isEmpty());
+        assertFalse(manager.inTrade(a));
+        assertFalse(manager.inTrade(b));
+        assertThrows(NullPointerException.class, () -> manager.resolve(receipt, Escrow.Held.RETURN, "admin", "again"));
+        manager.open(a, b);
+    }
+    @Test void aHoldStaysWhenItsItemsCannotBeWritten() {
+        when(economy.withdraw(a, 10)).thenThrow(new IllegalStateException("unknown outcome"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        UUID receipt = manager.holds().keySet().iterator().next();
+        doThrow(new java.io.UncheckedIOException(new java.io.IOException("disk full"))).when(escrow).settleHeld(any(), any(), any(), any());
+        assertThrows(RuntimeException.class, () -> manager.resolve(receipt, Escrow.Held.RETURN, "admin", "x"));
+        assertEquals(1, manager.holds().size());
+        assertTrue(manager.inTrade(a));
+    }
+    @Test void aHoldBetweenTheTwoDeliveriesOnlyKeepsWhatIsStillToBeGiven() {
+        when(b.getInventory().addItem(any(ItemStack[].class))).thenThrow(new IllegalStateException("inventory failure"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        UUID id = manager.idOf(session);
+        verify(escrow).handOver(eq(a.getUniqueId()), any());
+        verify(escrow).stage(id, Map.of(b.getUniqueId(), List.of()));       // B's offer reached A
+        verify(escrow, never()).handOver(eq(b.getUniqueId()), any());
+        verify(escrow, never()).release(any());
+        verify(escrow, atLeastOnce()).saveStaged();
+    }
+    @Test void aReportThatFailsDoesNotFailTheTrade() {
+        doThrow(new IllegalStateException("log")).when(log).record(any(), any(), any(), any(), any(), anyDouble(), anyDouble());
+        assertEquals(TradeManager.Failure.NONE, manager.commit(session));
+        assertTrue(session.finished());
     }
 }

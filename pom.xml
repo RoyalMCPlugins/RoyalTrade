@@ -26,6 +26,14 @@
             <id>jitpack.io</id>
             <url>https://jitpack.io</url>
         </repository>
+        <repository>
+            <id>placeholderapi</id>
+            <url>https://repo.extendedclip.com/content/repositories/placeholderapi/</url>
+        </repository>
+        <repository>
+            <id>royal-common</id>
+            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
+        </repository>
     </repositories>
 
     <dependencies>
@@ -35,12 +43,36 @@
             <version>26.2.build.123-stable</version>
             <scope>provided</scope>
         </dependency>
-        <!-- The money half. EconGuard is reached by reflection instead, so it needs no dependency. -->
+        <!-- Shared Royal* code, shaded and relocated: config files, Vault, EconGuard, RoyalSkyblock saves. -->
+        <dependency>
+            <groupId>com.github.joogiebear</groupId>
+            <artifactId>royal-common</artifactId>
+            <version>2026.52.0</version>
+        </dependency>
         <dependency>
             <groupId>com.github.MilkBowl</groupId>
             <artifactId>VaultAPI</artifactId>
             <version>1.7</version>
             <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>me.clip</groupId>
+            <artifactId>placeholderapi</artifactId>
+            <version>2.11.6</version>
+            <scope>provided</scope>
+        </dependency>
+        <!-- loaded through plugin.yml's libraries -->
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
+            <version>7.1.0</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>3.53.4.0</version>
+            <scope>test</scope>
         </dependency>
         <!-- bStats is shaded (relocated) into the jar; it is not a library-loader artifact. -->
         <dependency>
@@ -102,6 +134,10 @@
                                 <relocation>
                                     <pattern>org.bstats</pattern>
                                     <shadedPattern>com.mystipixel.royaltrade.libs.bstats</shadedPattern>
+                                </relocation>
+                                <relocation>
+                                    <pattern>com.mystipixel.royalcommon</pattern>
+                                    <shadedPattern>com.mystipixel.royaltrade.libs.royalcommon</shadedPattern>
                                 </relocation>
                             </relocations>
                         </configuration>

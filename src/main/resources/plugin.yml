@@ -6,11 +6,18 @@ author: Mystipixel
 description: Player-to-player trading that cannot be changed after both sides agree.
 # Vault provides the money half; without it items still trade and coins are refused.
 # EconGuard, when present, receives every completed trade.
-# RoyalSkyblock, when present, saves both players' profiles after each completed trade.
+# RoyalSkyblock, when present, saves the profiles of players who trade and decides which profiles may.
+# The trade history's database.
+libraries:
+  - org.xerial:sqlite-jdbc:3.53.4.0
+  - com.zaxxer:HikariCP:7.1.0
+  - com.mysql:mysql-connector-j:26.7.0
 softdepend:
   - Vault
   - EconGuard
   - RoyalSkyblock
+  - RoyalBazaar
+  - PlaceholderAPI
   - EcoBits
   - RoyalEconomy
 commands:
@@ -22,5 +29,8 @@ permissions:
     description: Use /trade.
     default: true
   royaltrade.admin:
-    description: Reload RoyalTrade.
+    description: Reload RoyalTrade, resolve held trades and copy items from the trade history.
+    default: op
+  royaltrade.log:
+    description: Look up past trades with /trade log and /trade view.
     default: op

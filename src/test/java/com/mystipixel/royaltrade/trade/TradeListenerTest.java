@@ -60,11 +60,13 @@ class TradeListenerTest {
         when(plugin.trades()).thenReturn(trades);
         when(plugin.gui()).thenReturn(mock(TradeGui.class));
         when(plugin.messages()).thenReturn(mock(MessageManager.class));
+        when(plugin.profiles()).thenReturn(mock(com.mystipixel.royaltrade.hooks.SkyblockProfiles.class));
         listener = new TradeListener(plugin);
         a = player("a"); b = player("b");
         session = new TradeSession(a, b, 1);
         when(trades.sessionOf(a)).thenReturn(session);
         bukkit = mockStatic(Bukkit.class);
+        bukkit.when(Bukkit::getPluginManager).thenReturn(mock(org.bukkit.plugin.PluginManager.class));
         bukkit.when(() -> Bukkit.getPlayer(a.getUniqueId())).thenReturn(a);
         bukkit.when(() -> Bukkit.getPlayer(b.getUniqueId())).thenReturn(b);
     }
@@ -108,8 +110,13 @@ class TradeListenerTest {
         Consumer<String> callback = askForCoins(mock(TextInput.class), mock(Inventory.class));
         when(a.isOnline()).thenReturn(true);
         when(a.isDead()).thenReturn(true);
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
         callback.accept(null);
         verify(trades).cancel(session);
+        verify(plugin.messages()).send(a, "cancelled-dead");
+        verify(plugin.messages(), never()).send(a, "cancelled");
         verify(a, never()).openInventory(any(Inventory.class));
     }
     @Test void noAnswerAfterTheTradeEndedDoesNothing() throws Exception {
@@ -129,6 +136,55 @@ class TradeListenerTest {
         verify(a, never()).openInventory(any(Inventory.class));
     }
 
+    @Test void aLateAnswerFromAnOlderTradesPromptLeavesTheNewTradeAlone() throws Exception {
+        Consumer<String> callback = askForCoins(mock(TextInput.class), mock(Inventory.class));
+        TradeSession newer = new TradeSession(a, b, 2);
+        when(trades.sessionOf(a)).thenReturn(newer);
+        when(a.isOnline()).thenReturn(true);
+        when(a.isDead()).thenReturn(true);             // not screen-free, which used to cancel
+        callback.accept(null);
+        callback.accept("100");
+        verify(trades, never()).cancel(any());
+        verify(trades, never()).persist(any());
+    }
+    @Test void aClaimWithNothingWaitingSaysSo() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of());
+        TradeListener.deliverOwed(plugin, a, true);
+        verify(plugin.messages()).send(a, "claim-nothing");
+        verify(trades, never()).deliver(any());
+    }
+    @Test void aClaimHandsOverWhatIsOwed() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)), List.of());
+        when(trades.deliver(a)).thenReturn(1);
+        TradeListener.deliverOwed(plugin, a, true);
+        verify(trades).deliver(a);
+        verify(plugin.messages()).send(a, "returned-items");
+        verify(plugin.messages(), never()).send(a, "returned-partial");
+    }
+    @Test void aCancelThatCouldNotReturnEverythingSaysWhereItWent() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(escrow.pendingFor(b.getUniqueId())).thenReturn(List.of());
+        when(a.isOnline()).thenReturn(true); when(b.isOnline()).thenReturn(true);
+        listener.onClose(closeOf(a, mock(Inventory.class)));
+        verify(trades).cancel(session);
+        verify(plugin.messages()).send(a, "returned-partial");
+        verify(plugin.messages(), never()).send(b, "returned-partial");
+    }
+    @Test void aDeadPlayersHeldItemsWaitForTheRespawnMessage() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(a.isOnline()).thenReturn(true); when(a.isDead()).thenReturn(true);
+        TradeListener.noteHeldBack(plugin, a);
+        verify(plugin.messages(), never()).send(a, "returned-partial");
+    }
+
     private Runnable joinDelivery(Player joined, Escrow escrow) {
         when(plugin.escrow()).thenReturn(escrow);
         when(escrow.pendingFor(joined.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
@@ -145,20 +201,54 @@ class TradeListenerTest {
         Player rejoined = player("a");
         bukkit.when(() -> Bukkit.getPlayer(a.getUniqueId())).thenReturn(rejoined);
         firstJoin.run();
-        verify(escrow, never()).deliver(any());
+        verify(trades, never()).deliver(any());
     }
     @Test void quitInsideTheDelayLeavesTheItemsOwed() {
         Escrow escrow = mock(Escrow.class);
         Runnable task = joinDelivery(a, escrow);
         bukkit.when(() -> Bukkit.getPlayer(a.getUniqueId())).thenReturn(null);
         task.run();
-        verify(escrow, never()).deliver(any());
+        verify(trades, never()).deliver(any());
     }
     @Test void stillOnlineAfterTheDelayGetsTheItems() {
         Escrow escrow = mock(Escrow.class);
-        when(escrow.deliver(a)).thenReturn(1);
+        when(trades.deliver(a)).thenReturn(1);
         joinDelivery(a, escrow).run();
-        verify(escrow).deliver(a);
+        verify(trades).deliver(a);
+    }
+    @Test void aPlayerWhoJoinsDeadWaitsForTheirRespawn() {
+        Escrow escrow = mock(Escrow.class);
+        Runnable task = joinDelivery(a, escrow);
+        when(a.isDead()).thenReturn(true);
+        task.run();
+        verify(trades, never()).deliver(any());
+    }
+    private Runnable respawnDelivery(Player respawned, Escrow escrow) {
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(respawned.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+        listener.onRespawn(new com.destroystokyo.paper.event.player.PlayerPostRespawnEvent(respawned, null,
+                false, false, false, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH));
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).runTaskLater(eq(plugin), task.capture(), eq(1L));
+        return task.getValue();
+    }
+    @Test void anOfferOwedAfterADeathIsHandedBackOnRespawn() {
+        Escrow escrow = mock(Escrow.class);
+        when(trades.deliver(a)).thenReturn(1);
+        respawnDelivery(a, escrow).run();
+        verify(trades).deliver(a);
+    }
+    @Test void aRespawnWithNothingOwedSchedulesNothing() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of());
+        BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+        listener.onRespawn(new com.destroystokyo.paper.event.player.PlayerPostRespawnEvent(a, null,
+                false, false, false, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH));
+        verifyNoInteractions(scheduler);
     }
 
     // --- items entering an offer -------------------------------------------------------------
@@ -197,7 +287,7 @@ class TradeListenerTest {
     static final org.bukkit.NamespacedKey JOIN_KEY = new org.bukkit.NamespacedKey("royaljoin", "item-id");
 
     @Test void aRoyalJoinItemIsRefusedWithAMessage() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         InventoryClickEvent event = bottomClick(stack(JOIN_KEY), false, bottom);
         listener.onClick(event);
@@ -215,7 +305,7 @@ class TradeListenerTest {
         org.junit.jupiter.api.Assertions.assertTrue(session.sideOf(a.getUniqueId()).offered().isEmpty());
     }
     @Test void aRoyalJoinItemWhoseClickWasAlreadyCancelledStillExplainsWhy() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         listener.onClick(bottomClick(stack(JOIN_KEY), true, bottom));
         verify(plugin.messages()).send(a, "item-untradeable");
@@ -223,14 +313,14 @@ class TradeListenerTest {
         org.junit.jupiter.api.Assertions.assertTrue(session.sideOf(a.getUniqueId()).offered().isEmpty());
     }
     @Test void anOrdinaryItemWhoseClickWasAlreadyCancelledIsRefusedSilently() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         listener.onClick(bottomClick(stack(), true, bottom));
         verify(plugin.messages(), never()).send(any(Player.class), anyString());
         verify(bottom, never()).setItem(anyInt(), any());
     }
     @Test void anOrdinaryItemIsStillOffered() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         InventoryClickEvent event = bottomClick(stack(), false, bottom);
         listener.onClick(event);
@@ -242,5 +332,37 @@ class TradeListenerTest {
         Inventory bottom = mock(Inventory.class);
         listener.onClick(bottomClick(stack(JOIN_KEY), false, bottom));
         verify(bottom).setItem(4, null);
+    }
+
+    @Test void aProfileThatMayNotTradeKeepsItsOwedItemsWaiting() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(plugin.profiles().claimBlocked(a)).thenReturn(true);
+        TradeListener.deliverOwed(plugin, a, false);         // the profile is still loading: say nothing yet
+        verify(plugin.messages(), never()).send(a, "claim-blocked");
+        when(plugin.profiles().profileLoaded(a)).thenReturn(true);
+        TradeListener.deliverOwed(plugin, a, false);
+        verify(plugin.messages()).send(a, "claim-blocked");
+        verify(trades, never()).deliver(any());
+    }
+    @Test void changingProfileEndsTheTradeAndWaitsForTheItemsToBeSaved() {
+        when(plugin.escrow()).thenReturn(mock(Escrow.class));
+        when(plugin.messages().raw("still-saving")).thenReturn("wait");
+        when(trades.isSaving(a)).thenReturn(true);
+        Assertions.assertEquals("wait", listener.leaveProfile(a, false));
+        verify(trades).cancel(session);
+        verify(trades).forgetRequests(a.getUniqueId());
+        Assertions.assertNull(listener.leaveProfile(a, true));
+    }
+
+    @Test void nothingIsHandedOverWhileSavesFail() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(trades.deliveryWaits(a)).thenReturn(true);
+        TradeListener.deliverOwed(plugin, a, true);
+        verify(trades, never()).deliver(any());
+        verify(plugin.messages()).send(a, "still-saving");
     }
 }

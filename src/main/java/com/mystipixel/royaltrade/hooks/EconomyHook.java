@@ -1,78 +1,51 @@
 package com.mystipixel.royaltrade.hooks;
 
-import net.milkbowl.vault.economy.Economy;
-import org.bukkit.Bukkit;
+import com.mystipixel.royalcommon.hooks.VaultEconomy;
 import org.bukkit.entity.Player;
-import org.bukkit.plugin.RegisteredServiceProvider;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 /**
- * Money, via Vault. The provider is looked up on every call, so an economy that registers after
- * RoyalTrade (or replaces another) is used at once. With no economy every balance reads zero, so coin
- * offers can't be confirmed but items still trade.
+ * Money, via Vault. With no economy every coin offer is refused, never treated as free, and items still
+ * trade.
  */
 public final class EconomyHook {
 
-    private Economy economy;
+    private final VaultEconomy vault;
+    // a payout still goes to the last economy once it has gone, e.g. a refund during shutdown
+    private boolean seen;
 
-    public EconomyHook() {
-        economy();
+    public EconomyHook(Plugin plugin) {
+        this(new VaultEconomy(plugin));
     }
 
-    private Economy economy() {
-        if (Bukkit.getPluginManager().getPlugin("Vault") == null) {
-            return economy;
-        }
-        RegisteredServiceProvider<Economy> rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
-        announce(rsp);
-        if (rsp != null && rsp.getProvider() != null) {
-            economy = rsp.getProvider();
-        }
-        return economy;
+    EconomyHook(VaultEconomy vault) {
+        this.vault = vault;
     }
 
     public boolean isPresent() {
-        return economy() != null;
-    }
-
-    public double balance(Player player) {
-        return economy() == null ? 0.0 : economy.getBalance(player);
+        boolean ready = vault.isReady();
+        seen |= ready;
+        return ready;
     }
 
     public boolean has(Player player, double amount) {
-        if (amount <= 0) {
-            return true;
-        }
-        return economy() != null && economy.has(player, amount);
+        return amount <= 0 || isPresent() && vault.has(player, amount);
     }
 
     public boolean withdraw(Player player, double amount) {
-        if (amount <= 0) {
-            return true;
-        }
-        return economy() != null && economy.withdrawPlayer(player, amount).transactionSuccess();
+        return amount <= 0 || isPresent() && vault.withdraw(player, amount);
     }
 
     public boolean deposit(Player player, double amount) {
-        if (amount <= 0) {
-            return true;
-        }
-        return economy() != null && economy.depositPlayer(player, amount).transactionSuccess();
+        return amount <= 0 || (isPresent() || seen) && vault.deposit(player, amount);
+    }
+
+    /** The amount in the digits the economy keeps, so what is shown is what is charged. */
+    public double round(double amount) {
+        return vault.round(amount);
     }
 
     public String format(double amount) {
-        return economy() == null ? String.format("%,.2f", amount) : economy.format(amount);
-    }
-
-    // the economy last named in the log, so a provider is announced once and again only when it changes
-    private Economy announced;
-
-    private void announce(RegisteredServiceProvider<Economy> rsp) {
-        Economy found = rsp == null ? null : rsp.getProvider();
-        if (found != null && found != announced) {
-            announced = found;
-            JavaPlugin.getProvidingPlugin(getClass()).getLogger()
-                    .info("Using Vault economy '" + found.getName() + "' from " + rsp.getPlugin().getName() + ".");
-        }
+        return vault.format(amount);
     }
 }

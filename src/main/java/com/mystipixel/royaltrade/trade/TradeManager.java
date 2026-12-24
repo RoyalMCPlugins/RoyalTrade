@@ -1,24 +1,34 @@
 package com.mystipixel.royaltrade.trade;
 
+import com.mystipixel.royaltrade.api.TradeCompleteEvent;
+import com.mystipixel.royaltrade.api.TradeSettleEvent;
 import com.mystipixel.royaltrade.data.Escrow;
 import com.mystipixel.royaltrade.data.PaymentJournal;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.logging.Logger;
+import com.mystipixel.royaltrade.data.TradeHistory;
 import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
-import com.mystipixel.royaltrade.hooks.SkyblockSaveHook;
+import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.DoubleSupplier;
 
 /**
  * Owns every live trade. {@link #commit} is the only place items and money move, in one synchronous
@@ -37,6 +47,8 @@ public final class TradeManager {
         RECOVERY_REQUIRED,
         /** EconGuard's veto refused one of the players. */
         RESTRICTED,
+        /** Another plugin cancelled the {@link TradeSettleEvent}, and told the players why. */
+        STOPPED,
         /** An offered item may no longer be traded, e.g. escrowed before an update or a config reload. */
         REFUSED_ITEM
     }
@@ -48,6 +60,7 @@ public final class TradeManager {
 
     // the first offer change is written at once; later ones inside this window share one more write
     private static final long WRITE_WINDOW_TICKS = 10L;
+    private static final long SAVE_RETRY_TICKS = 100L;
 
     private final PaymentJournal payments;
     private final Logger logger;
@@ -56,34 +69,36 @@ public final class TradeManager {
     private final Escrow escrow;
     private final TradeLog log;
     private final EconGuardHook econGuard;
-    private final SkyblockSaveHook skyblockSave;
+    private final SkyblockSave skyblockSave;
     private final Scheduler scheduler;
     // whether a stack may not be traded; re-asked at settlement so a reload or update applies to offers
     private java.util.function.Predicate<ItemStack> refused = stack -> false;
+    private DoubleSupplier taxPercent = () -> 0.0;
+    private TradeHistory history;
 
-    private final Map<UUID, TradeSession> byPlayer = new HashMap<>();
+    // placeholders may be asked for on any thread
+    private final Map<UUID, TradeSession> byPlayer = new ConcurrentHashMap<>();
     private final Map<UUID, TradeSession> byId = new HashMap<>();
     private final Map<TradeSession, UUID> ids = new HashMap<>();
     // player -> the escrow write that must be on disk before their data is saved
     private final Map<UUID, Long> savesDue = new HashMap<>();
     // players whose offer changed since the last escrow write; their save waits for the next one
     private final Set<UUID> staged = new HashSet<>();
-    // items taken back out of an offer; escrow keeps them until the owner's data is saved with them
-    private final Map<UUID, List<ItemStack>> returned = new HashMap<>();
+    // players whose saves are being followed; the newest visit of each
+    private final Map<UUID, Visit> visits = new HashMap<>();
+    // set at shutdown; a save answered after that may arrive on another thread and is ignored
+    private volatile boolean closed;
     private boolean writeWindowOpen;
     private boolean stagedInWindow;
     // target -> (requester -> sent at); several per target so a second request can't wipe the first
     private final Map<UUID, Map<UUID, Long>> requests = new HashMap<>();
 
     public TradeManager(EconomyHook economy, Escrow escrow, TradeLog log, EconGuardHook econGuard,
-                        SkyblockSaveHook skyblockSave, PaymentJournal payments, Scheduler scheduler, Logger logger) {
+                        SkyblockSave skyblockSave, PaymentJournal payments, Scheduler scheduler, Logger logger) {
         this.scheduler = scheduler;
         this.payments = payments;
         this.logger = logger;
-        for (var record : payments.pending().values()) {
-            recoveryPlayers.add(UUID.fromString(record.getProperty("owner")));
-            recoveryPlayers.add(UUID.fromString(record.getProperty("other")));
-        }
+        holdPlayers();
         this.economy = economy;
         this.escrow = escrow;
         this.log = log;
@@ -94,6 +109,21 @@ public final class TradeManager {
     /** What {@link #commit} re-checks every offered stack against before anything moves. */
     public void refuseItems(java.util.function.Predicate<ItemStack> refused) {
         this.refused = refused == null ? stack -> false : refused;
+    }
+
+    /** Where completed trades are kept with their items; null for nowhere. */
+    public void history(TradeHistory history) {
+        this.history = history;
+    }
+
+    /** The coin tax for trades opened from now on. */
+    public void taxPercent(DoubleSupplier taxPercent) {
+        this.taxPercent = taxPercent;
+    }
+
+    /** What the other player gets out of {@code coins} once the trade's tax is taken. */
+    public double afterTax(TradeSession session, double coins) {
+        return session.afterTax(coins, economy::round);
     }
 
     public TradeSession sessionOf(Player player) {
@@ -109,6 +139,7 @@ public final class TradeManager {
     public TradeSession open(Player first, Player second) {
         if (inTrade(first) || inTrade(second)) throw new IllegalStateException("Player already trading or held for recovery");
         TradeSession session = new TradeSession(first, second, System.currentTimeMillis());
+        session.setTaxPercent(taxPercent.getAsDouble());
         UUID id = UUID.randomUUID();
         byId.put(id, session);
         byPlayer.put(first.getUniqueId(), session);
@@ -144,7 +175,12 @@ public final class TradeManager {
      * player's data has been saved with the item back in it.
      */
     public void returnedTo(Player player, ItemStack stack) {
-        returned.computeIfAbsent(player.getUniqueId(), k -> new ArrayList<>()).add(stack);
+        escrow.handOver(player.getUniqueId(), List.of(stack));
+    }
+
+    /** Note an item put into an offer, before {@link #persist}: the offer's own record covers it now. */
+    public void offered(Player player, ItemStack stack) {
+        escrow.takenBack(player.getUniqueId(), stack);
     }
 
     // not deferred: if an autosave or another plugin saves the player while the item they just offered
@@ -181,8 +217,7 @@ public final class TradeManager {
     private void persistNow(UUID id, TradeSession session) {
         UUID a = session.a().playerId();
         UUID b = session.b().playerId();
-        if (escrow.isDurable() && !staged.contains(a) && !staged.contains(b)
-                && !returned.containsKey(a) && !returned.containsKey(b)) {
+        if (escrow.isDurable() && !staged.contains(a) && !staged.contains(b)) {
             saveIfDue(a);
             saveIfDue(b);
             return;
@@ -194,17 +229,12 @@ public final class TradeManager {
         savesDue.remove(a);
         savesDue.remove(b);
         saveInventories(session);
-        // a held trade's escrow must show only the offers, not what was already taken back
-        if (returned.remove(a) != null | returned.remove(b) != null) {
-            holdEscrow(id, session);
-            escrow.flush();
-        }
     }
 
     // only called once escrow is fully on disk, so any save still owed is safe now
     private void saveIfDue(UUID player) {
         if (savesDue.remove(player) != null) {
-            saveInventory(Bukkit.getPlayer(player));
+            savePlayer(Bukkit.getPlayer(player));
         }
     }
 
@@ -213,53 +243,42 @@ public final class TradeManager {
     }
 
     private Map<UUID, List<ItemStack>> offers(TradeSession session) {
-        return Map.of(session.a().playerId(), withReturned(session.a()),
-                session.b().playerId(), withReturned(session.b()));
-    }
-
-    private List<ItemStack> withReturned(TradeSession.Side side) {
-        List<ItemStack> back = returned.get(side.playerId());
-        if (back == null) {
-            return side.offered();
-        }
-        List<ItemStack> all = new ArrayList<>(side.offered());
-        all.addAll(back);
-        return all;
+        return Map.of(session.a().playerId(), session.a().offered(), session.b().playerId(), session.b().offered());
     }
 
     // a player whose escrow changed again since waits for that newer write
     private void saveDue() {
         long durable = escrow.durableSeq();
-        List<UUID> saved = new ArrayList<>();
-        savesDue.entrySet().removeIf(due -> {
-            if (due.getValue() > durable || staged.contains(due.getKey())) {
+        List<UUID> due = new ArrayList<>();
+        savesDue.entrySet().removeIf(entry -> {
+            if (entry.getValue() > durable || staged.contains(entry.getKey())) {
                 return false;
             }
-            saveInventory(Bukkit.getPlayer(due.getKey()));
-            saved.add(due.getKey());
+            due.add(entry.getKey());
             return true;
         });
-        saved.forEach(this::dropReturned);
+        due.forEach(player -> savePlayer(Bukkit.getPlayer(player)));
     }
 
-    // the player's saved data now has what they took back, so escrow can let go of it
-    private void dropReturned(UUID player) {
-        if (returned.remove(player) == null) {
-            return;
-        }
-        TradeSession session = byPlayer.get(player);
-        UUID id = session == null ? null : ids.get(session);
-        if (id != null) {
-            escrow.stage(id, offers(session));
-            scheduleWrite();
-        }
-    }
-
-    // a failed save is logged, not thrown
-    private void saveInventory(Player player) {
+    /**
+     * Save a player so that what escrow handed them, or took from them, survives a crash. Under RoyalSkyblock
+     * the inventory comes from the profile row on join, so that row is what counts; it is written in the
+     * background, and escrow keeps its record of the items until the write is confirmed.
+     */
+    private void savePlayer(Player player) {
         if (player == null || !player.isOnline()) {
             return;
         }
+        UUID id = player.getUniqueId();
+        long mark = escrow.mark();
+        Visit visit = visitOf(player);
+        visit.saving++;
+        // a disabled RoyalSkyblock answers false: the row it restores later is older than this change
+        if (skyblockSave.canConfirm() || SkyblockProfiles.isDown()) {
+            skyblockSave.saveNowAsync(id).thenAccept(saved -> onMainThread(() -> saveAnswered(visit, mark, saved)));
+            return;
+        }
+        // a RoyalSkyblock that can't confirm a write: ask for the save and trust it
         try {
             player.saveData();
         } catch (RuntimeException e) {
@@ -267,11 +286,151 @@ public final class TradeManager {
                     + "'s data after a trade change; a crash before the next autosave may disagree"
                     + " with escrow.", e);
         }
+        skyblockSave.saveNow(id);
+        saveAnswered(visit, mark, true);
+    }
+
+    // one stay of a player on the server. A relog starts a new one, so an answer to a save from before never
+    // decides about items handed over since
+    private static final class Visit {
+        final Player player;
+        // items handed over up to this mark belong to an earlier visit
+        final long since;
+        long until;
+        int saving;
+        boolean left;
+        // the last answer was a failed save
+        boolean failed;
+        boolean retrying;
+
+        Visit(Player player, long since) {
+            this.player = player;
+            this.since = since;
+        }
+    }
+
+    private Visit visitOf(Player player) {
+        Visit last = visits.get(player.getUniqueId());
+        if (last != null && last.player == player) {
+            return last;
+        }
+        Visit visit = new Visit(player, last == null ? 0L : last.until);
+        visits.put(player.getUniqueId(), visit);
+        return visit;
+    }
+
+    private void onMainThread(Runnable task) {
+        if (closed) {
+            return;
+        }
+        if (Bukkit.isPrimaryThread()) {
+            task.run();
+        } else {
+            scheduler.later(task, 1L);
+        }
+    }
+
+    private void saveAnswered(Visit visit, long mark, boolean saved) {
+        visit.saving--;
+        if (closed) {
+            return;
+        }
+        UUID id = visit.player.getUniqueId();
+        if (saved) {
+            visit.failed = false;
+            if (escrow.settle(id, visit.since, mark)) {
+                scheduleWrite();
+            }
+        } else {
+            visit.failed = escrow.isUnsettled(id);      // with nothing at stake there is nothing to wait for
+            if (visit.saving == 0 && !visit.left && visit.failed && !visit.retrying) {
+                visit.retrying = true;
+                scheduler.later(() -> retrySave(visit), SAVE_RETRY_TICKS);
+            }
+        }
+        if (visit.left && visit.saving == 0) {
+            // every save of that visit is answered; what none of them stored is missing when they come back
+            escrow.oweUnsettled(id, visit.since, visit.until);
+            visits.remove(id, visit);
+        }
+    }
+
+    private void retrySave(Visit visit) {
+        visit.retrying = false;
+        if (!visit.left) {
+            saveUnsettled(visit.player);
+        }
+    }
+
+    /** Whether items a trade gave this player are not yet known to be saved with their inventory. */
+    public boolean isSaving(Player player) {
+        return escrow.isUnsettled(player.getUniqueId());
+    }
+
+    /**
+     * Whether a player's owed items must wait: their saves are failing, or RoyalSkyblock is off, so what they
+     * get now might be gone the next time they join.
+     */
+    public boolean deliveryWaits(Player player) {
+        Visit visit = visits.get(player.getUniqueId());
+        return SkyblockProfiles.isDown() || visit != null && visit.player == player && visit.failed;
+    }
+
+    /** Ask for a save if the player has items that are not known to be saved. */
+    public void saveUnsettled(Player player) {
+        if (isSaving(player)) {
+            savePlayer(player);
+        }
+    }
+
+    /** The player is quitting. The last save decides whether they still have what was handed to them. */
+    public void leaving(Player player) {
+        UUID id = player.getUniqueId();
+        if (escrow.isUnsettled(id)) {
+            // dropped, stored or spent items exist elsewhere now and must not be owed again
+            List<ItemStack> carried = new ArrayList<>(Arrays.asList(player.getInventory().getContents()));
+            carried.add(player.getItemOnCursor());
+            escrow.keepOnly(id, carried);
+            scheduleWrite();
+        }
+        Visit visit = visitOf(player);
+        visit.left = true;
+        visit.until = escrow.mark();
+        if (escrow.isUnsettled(id)) {
+            savePlayer(player);
+        } else if (visit.saving == 0) {
+            visits.remove(id, visit);
+        }
+    }
+
+    /** Hand a player what they are owed, as far as it fits. Returns how many items moved. */
+    public int deliver(Player player) {
+        int moved = escrow.deliver(player);
+        if (moved > 0) {
+            savePlayer(player);
+        }
+        return moved;
+    }
+
+    /**
+     * After every trade is cancelled at shutdown. The server and RoyalSkyblock save everyone while stopping, but
+     * nothing can wait for their answer, so handed-over items count as saved unless saving was already failing.
+     */
+    public void close() {
+        closed = true;
+        for (UUID player : escrow.unsettled()) {
+            Visit visit = visits.get(player);
+            if (visit != null && visit.failed) {
+                escrow.oweUnsettled(player, 0L, escrow.mark());
+            } else {
+                escrow.settle(player, 0L, escrow.mark());
+            }
+        }
     }
 
     private void saveInventories(TradeSession session) {
-        saveInventory(Bukkit.getPlayer(session.a().playerId()));
-        saveInventory(Bukkit.getPlayer(session.b().playerId()));
+        savePlayer(Bukkit.getPlayer(session.a().playerId()));
+        savePlayer(Bukkit.getPlayer(session.b().playerId()));
     }
 
     private void forget(TradeSession session) {
@@ -289,10 +448,9 @@ public final class TradeManager {
         }
         for (UUID player : List.of(session.a().playerId(), session.b().playerId())) {
             byPlayer.remove(player);
-            // both were just saved with everything back or delivered
+            // both are saved right after this, with everything back or delivered
             savesDue.remove(player);
             staged.remove(player);
-            returned.remove(player);
         }
     }
 
@@ -350,8 +508,8 @@ public final class TradeManager {
         session.markCancelled();
         returnEscrow(session, session.a());
         returnEscrow(session, session.b());
-        saveInventories(session);   // before escrow is released, see persist()
-        forget(session);
+        forget(session);            // one write: out of the trade's record, on record as handed back
+        saveInventories(session);
     }
 
     private void returnEscrow(TradeSession session, TradeSession.Side side) {
@@ -360,20 +518,20 @@ public final class TradeManager {
             return;
         }
         Player player = Bukkit.getPlayer(side.playerId());
-        if (player == null || !player.isOnline()) {
+        // a player who dies with the window open gets the close during death handling, after the drops
+        // were chosen and before the inventory is wiped, so anything added now would vanish. Owe it and
+        // hand it over on respawn instead
+        if (player == null || !player.isOnline() || player.isDead()) {
             escrow.queue(side.playerId(), items);
             return;
         }
-        Map<Integer, ItemStack> leftover =
-                player.getInventory().addItem(items.toArray(new ItemStack[0]));
-        if (!leftover.isEmpty()) {
-            escrow.queue(side.playerId(), new ArrayList<>(leftover.values()));
-        }
+        escrow.queue(side.playerId(), escrow.handTo(player, items));
     }
 
     /**
      * Move the goods in one block, no yielding. Debits and credits must all succeed before items are
-     * delivered; a partial or unknown outcome holds escrow for operators.
+     * delivered. A refused leg is reversed; a refused reversal or an unknown outcome holds escrow for
+     * operators.
      */
     public Failure commit(TradeSession session) {
         if (session.state() != TradeSession.State.SETTLING || !ids.containsKey(session)) {
@@ -382,17 +540,31 @@ public final class TradeManager {
 
         Player pa = Bukkit.getPlayer(session.a().playerId());
         Player pb = Bukkit.getPlayer(session.b().playerId());
-        if (pa == null || pb == null || !pa.isOnline() || !pb.isOnline()) {
+        // a dead player's inventory is about to be wiped, so nothing may be delivered into it
+        if (pa == null || pb == null || !pa.isOnline() || !pb.isOnline() || pa.isDead() || pb.isDead()) {
             return Failure.OFFLINE;
         }
 
         double coinsA = session.a().coins();
         double coinsB = session.b().coins();
+        double paidToA = afterTax(session, coinsB);
+        double paidToB = afterTax(session, coinsA);
 
         // all checks before any mutation. Offers were checked when added, but an item escrowed before
         // an update or a config reload may be blocked now
         if (anyRefused(session.a().offered()) || anyRefused(session.b().offered())) {
             return Failure.REFUSED_ITEM;
+        }
+        TradeSettleEvent settle = new TradeSettleEvent(pa, pb);
+        Bukkit.getPluginManager().callEvent(settle);
+        if (session.state() != TradeSession.State.SETTLING) {
+            return Failure.NOT_SETTLING;             // a listener ended the trade
+        }
+        if (settle.isCancelled() || SkyblockProfiles.isDown()) {
+            return Failure.STOPPED;
+        }
+        if (!pa.isOnline() || !pb.isOnline() || pa.isDead() || pb.isDead()) {
+            return Failure.OFFLINE;                  // a listener can do that too
         }
         // EconGuard again since a player can be flagged mid-trade
         if (!econGuard.allow(pa) || !econGuard.allow(pb)) {
@@ -418,8 +590,8 @@ public final class TradeManager {
         List<PaymentJournal.Leg> legs = List.of(
                 new PaymentJournal.Leg("debit-a", pa.getUniqueId(), coinsA, false),
                 new PaymentJournal.Leg("debit-b", pb.getUniqueId(), coinsB, false),
-                new PaymentJournal.Leg("credit-a", pa.getUniqueId(), coinsB, true),
-                new PaymentJournal.Leg("credit-b", pb.getUniqueId(), coinsA, true));
+                new PaymentJournal.Leg("credit-a", pa.getUniqueId(), paidToA, true),
+                new PaymentJournal.Leg("credit-b", pb.getUniqueId(), paidToB, true));
         try {
             payments.begin(attempt, pa.getUniqueId(), pb.getUniqueId(), "trade:" + id, legs, true);
         } catch (RuntimeException e) {
@@ -447,10 +619,17 @@ public final class TradeManager {
                 session.resumeAfterRejectedPayment();
                 return Failure.ECONOMY_ERROR;
             }
-            if (!payments.attempt(attempt, "credit-a", pa.getUniqueId(), coinsB, true,
-                    () -> economy.deposit(pa, coinsB))) return holdRecovery(session, attempt, null);
-            if (!payments.attempt(attempt, "credit-b", pb.getUniqueId(), coinsA, true,
-                    () -> economy.deposit(pb, coinsA))) return holdRecovery(session, attempt, null);
+            // a refused deposit (an account at the economy's balance cap, say) is unwound like a refused
+            // second debit: every leg that went through is reversed, and only a reversal that is itself
+            // refused, or a provider that throws, holds the trade
+            if (!payments.attempt(attempt, "credit-a", pa.getUniqueId(), paidToA, true,
+                    () -> economy.deposit(pa, paidToA))) {
+                return unwind(session, attempt, pa, pb, coinsA, coinsB, 0.0);
+            }
+            if (!payments.attempt(attempt, "credit-b", pb.getUniqueId(), paidToB, true,
+                    () -> economy.deposit(pb, paidToB))) {
+                return unwind(session, attempt, pa, pb, coinsA, coinsB, paidToA);
+            }
 
             payments.delivering(attempt);
             toA = session.drainItems(session.b());
@@ -459,30 +638,110 @@ public final class TradeManager {
             // log and the EconGuard report get their own copies
             List<ItemStack> gaveToA = copies(toA);
             List<ItemStack> gaveToB = copies(toB);
+            // one write moves the items from the trade's record to their new owners', where they stay until
+            // each inventory is saved. It must be on disk before the receipt closes. Each offer leaves the
+            // record as it is given, so a hold in between only has what is still to be given
             give(pa, toA);
+            escrow.handOver(pa.getUniqueId(), gaveToA);
+            escrow.stage(id, Map.of(pb.getUniqueId(), List.of()));
             give(pb, toB);
+            escrow.handOver(pb.getUniqueId(), gaveToB);
             toA = gaveToA;
             toB = gaveToB;
-            // before escrow is released, see persist()
-            saveInventory(pa);
-            saveInventory(pb);
-            // the release must be on disk before the receipt closes
             escrow.release(id);
             escrow.flush();
             unregister(session);
             payments.complete(attempt);
             session.markCompleted();
-        } catch (RuntimeException e) {
-            return holdRecovery(session, attempt, e);
+        } catch (RuntimeException | LinkageError e) {
+            Failure held = holdRecovery(session, attempt, e);
+            scheduleWrite();
+            saveUnsettled(pa);
+            saveUnsettled(pb);
+            return held;
         }
-
-        // RoyalSkyblock keeps inventories in its own profile store, which player.saveData() doesn't cover
-        skyblockSave.saveNow(pa.getUniqueId(), pb.getUniqueId());
+        savePlayer(pa);
+        savePlayer(pb);
 
         // Reporting is after the fact and must never affect the trade.
-        log.record(id, pa, pb, toB, toA, coinsA, coinsB);
-        econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
+        try {
+            log.record(id, pa, pb, toB, toA, coinsA, coinsB);
+            if (history != null) {
+                history.record(id, pa, pb, toB, toA, coinsA, coinsB);
+            }
+            econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
+        } catch (RuntimeException | LinkageError e) {
+            logger.log(java.util.logging.Level.SEVERE, "Trade " + id + " went through but could not be reported", e);
+        }
+        Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, paidToA));
         return Failure.NONE;
+    }
+
+    /** Whether any trade is held, without the disk read of {@link #holds}. */
+    public boolean hasHolds() {
+        return !recoveryPlayers.isEmpty();
+    }
+
+    /** The trades held for staff, by receipt. */
+    public Map<UUID, Properties> holds() {
+        return payments.pending();
+    }
+
+    /** The trade a held receipt belongs to. */
+    public static UUID sessionOf(Properties receipt) {
+        return UUID.fromString(receipt.getProperty("reason").substring("trade:".length()));
+    }
+
+    /**
+     * Staff worked out what happened to a held trade. Its items become owed as they say, the receipt is
+     * closed with their note, and both players may trade again. No money moves. Items go first: if the receipt
+     * can't be closed the hold stays, and trying again moves no item twice.
+     */
+    public void resolve(UUID receiptId, Escrow.Held how, String by, String note) {
+        Properties receipt = Objects.requireNonNull(payments.pending().get(receiptId), "No such hold");
+        UUID id = sessionOf(receipt);
+        UUID a = UUID.fromString(receipt.getProperty("owner"));
+        UUID b = UUID.fromString(receipt.getProperty("other"));
+        escrow.settleHeld(id, a, b, how);
+        payments.resolve(receiptId, Map.of("by", by, "items", how.name(), "note", note,
+                "at", Instant.now().toString()));
+        TradeSession session = byId.get(id);
+        if (session != null) {
+            session.markCancelled();
+            unregister(session);
+        }
+        recoveryPlayers.clear();
+        holdPlayers();
+        logger.info("Held trade " + id + " resolved by " + by + " (" + how + "): " + note);
+        log.resolved(id, by, how.name(), note);
+    }
+
+    private void holdPlayers() {
+        for (Properties record : payments.pending().values()) {
+            recoveryPlayers.add(UUID.fromString(record.getProperty("owner")));
+            recoveryPlayers.add(UUID.fromString(record.getProperty("other")));
+        }
+    }
+
+    // both debits went through and a credit was refused; creditedA is what A was already paid.
+    // Each reversal is its own journaled leg, so a crash mid-way is held like any unknown outcome
+    private Failure unwind(TradeSession session, UUID attempt, Player pa, Player pb,
+                           double coinsA, double coinsB, double creditedA) {
+        if (creditedA > 0 && !payments.attempt(attempt, "reverse-a", pa.getUniqueId(), creditedA, false,
+                () -> economy.withdraw(pa, creditedA))) {
+            return holdRecovery(session, attempt, null);
+        }
+        if (!payments.attempt(attempt, "refund-a", pa.getUniqueId(), coinsA, true,
+                () -> economy.deposit(pa, coinsA))) {
+            return holdRecovery(session, attempt, null);
+        }
+        if (!payments.attempt(attempt, "refund-b", pb.getUniqueId(), coinsB, true,
+                () -> economy.deposit(pb, coinsB))) {
+            return holdRecovery(session, attempt, null);
+        }
+        payments.complete(attempt);
+        session.resumeAfterRejectedPayment();
+        return Failure.ECONOMY_ERROR;
     }
 
     private boolean anyRefused(List<ItemStack> offered) {
@@ -494,7 +753,7 @@ public final class TradeManager {
         return false;
     }
 
-    private Failure holdRecovery(TradeSession session, UUID attempt, RuntimeException cause) {
+    private Failure holdRecovery(TradeSession session, UUID attempt, Throwable cause) {
         payments.writeLater(attempt);
         session.markRecovery();
         recoveryPlayers.add(session.a().playerId());

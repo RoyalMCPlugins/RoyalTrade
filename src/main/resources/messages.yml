@@ -7,11 +7,13 @@ prefix: "&6Trade &8» &r"
 
 player-only: "&cOnly players can trade."
 usage: "&7Usage: &f/trade <player>"
+no-permission: "&cYou don't have permission to trade."
 no-such-player: "&cThat player is not online."
 cannot-trade-self: "&cYou cannot trade with yourself."
 already-trading: "&cYou are already in a trade."
 # {player} is the other player in every message that has it.
 they-are-trading: "&c{player} is already in a trade."
+they-cannot-trade: "&c{player} can't trade."
 too-far: "&c{player} is too far away."
 different-world: "&c{player} is in another world."
 # {hours} is min-playtime-hours from config.yml.
@@ -19,6 +21,12 @@ too-new: "&cYou need to have played for {hours}h before you can trade."
 they-are-too-new: "&c{player} has not played long enough to trade yet."
 request-sent: "&aTrade request sent to &f{player}&a."
 request-received: "&f{player} &awants to trade. &7Type &f/trade {player} &7to accept."
+# Buttons behind request-received. Clicking runs /trade with <player> or /trade deny <player>. "" hides one.
+request-accept: "&a[Accept]"
+request-deny: "&c[Deny]"
+request-denied: "&eYou turned down {player}'s trade request."
+request-was-denied: "&c{player} turned down your trade request."
+no-request: "&c{player} has not asked you to trade."
 request-cooldown: "&cWait a moment before sending another request."
 toggle-on: "&eIncoming trade requests are now &cblocked&e. &7/trade toggle &eallows them again."
 toggle-off: "&aIncoming trade requests are now allowed."
@@ -28,6 +36,7 @@ item-blocked-inside: "&cSomething inside that item cannot be traded."
 item-untradeable: "&cThat item belongs to a server menu and cannot be traded."
 opened: "&aTrading with &f{player}&a."
 cancelled: "&cTrade cancelled. Your items have been returned."
+cancelled-dead: "&cTrade cancelled. You get your items back when you respawn."
 cancelled-by-other: "&c{player} cancelled the trade."
 completed: "&aTrade complete."
 confirm-reset: "&eThe offer changed, so both confirmations were cleared."
@@ -48,10 +57,29 @@ coins-invalid: "&cThat is not a valid amount."
 coins-too-much: "&cYou do not have that much."
 # {amount} is the new offer, formatted by the economy plugin.
 coins-set: "&aYour coin offer is now &f{amount}&a."
+# {amount} is the most that may be offered in this trade.
+coins-over-limit: "&cYou can offer at most &f{amount} &cin this trade."
+# Sent to both players when coin-tax-percent takes a share. {player} is who receives the coins.
+coins-tax: "&7{player} will receive &f{received}&7. The server keeps &f{tax}&7."
 no-economy: "&cNo economy is installed, so coins cannot be traded."
 
-returned-items: "&aYou were holding items in a trade when the server stopped. They are back in your inventory."
-returned-partial: "&eSome items from an interrupted trade did not fit. Make room and rejoin."
+# Lines in the trade window, with scam-warnings on. The item's real name follows warn-renamed.
+warn-renamed: "&e⚠ Renamed item. This is: &f"
+warn-nothing-back: "&e⚠ You are getting nothing in return."
+# With a coin tax: what the receiver gets out of the coins offered.
+coins-after-tax: "&7After tax: &f{amount}"
+# With show-bazaar-values on: what the offered items cost at the Bazaar.
+bazaar-value: "&7Items at the Bazaar: &f{amount}"
+
+returned-items: "&aYour items from a trade that didn't finish are back in your inventory."
+returned-partial: "&eSome of your trade items did not fit. Make room, then type &f/trade claim&e."
+# On a RoyalSkyblock profile that may not trade, such as Ironman.
+claim-blocked: "&eYou can't take trade items on this profile. They keep waiting: switch profile, then type &f/trade claim&e."
+# Shown when a RoyalSkyblock profile change has to wait for a trade's items to be saved.
+still-saving: "&cYour trade items are still being saved. Try again in a moment."
+# While RoyalSkyblock is installed but not running.
+trading-closed: "&cTrading is closed right now. Try again later."
+claim-nothing: "&7No trade items are waiting for you."
 
 # Sent when EconGuard refuses a trade.
 trade-restricted-self: "&cYour account can't trade right now. Contact staff if you think this is a mistake."
@@ -59,6 +87,47 @@ trade-restricted-other: "&cYou can't trade with {player} right now."
 trade-restricted: "&cThis trade can't go ahead right now, so it was cancelled. Your items have been returned."
 # Sent to both players when an offered item became untradeable (an update or reload) before it settled.
 offer-refused: "&cSomething in the trade can no longer be traded, so it was cancelled. Your items have been returned."
+
+# Staff: /trade admin. {id} is the start of a hold's receipt id.
+admin-usage: "&7Usage: &f/trade admin holds&7, &fhold <id>&7, &fresolve <id> <return|deliver|discard> <note>&7, &fowed"
+holds-none: "&7No trades are on hold."
+holds-title: "&e{count} trade(s) on hold. &7/trade admin hold <id> shows one."
+holds-entry: "&f{id} &7{first} and {second}"
+owed-none: "&7Nobody is owed trade items."
+owed-entry: "&f{player} &7is owed {count} stack(s)."
+hold-unknown: "&cNo single hold starts with {id}."
+hold-title: "&eHold &f{id}&e: {first} and {second}"
+# One line per payment. {status} is SUCCESS, REJECTED, or IN_FLIGHT when the result is not known.
+hold-taken: "&7{step}: {amount} taken from {player}: &f{status}"
+hold-paid: "&7{step}: {amount} paid to {player}: &f{status}"
+hold-items: "&7Held from {player}: &f{items}"
+hold-no-items: "&7No items are held."
+hold-delivery: "&eThe items may already have been handed over. Check both inventories first."
+resolve-confirm-return: "&eEach player gets their own items back. No coins are moved, so settle those yourself first. Repeat the command to confirm."
+resolve-confirm-deliver: "&eEach player gets the other's items. No coins are moved, so settle those yourself first. Repeat the command to confirm."
+resolve-confirm-discard: "&cThe held items are deleted, because the players already have them. No coins are moved. Repeat the command to confirm."
+resolved: "&aHold {id} is resolved. Both players can trade again."
+resolve-failed: "&cThe hold could not be closed and stays in place. See the console."
+# Sent to both players of a trade staff resolved.
+hold-over: "&aStaff resolved your trade that was on hold. You can trade again."
+
+# Staff: /trade log and /trade view.
+history-off: "&cThe trade history is off. Turn on history in config.yml and restart."
+history-failed: "&cThe trade history could not be read. See the console."
+history-none: "&7No trades found for {player}."
+history-list: "&eTrades of {player}, page {page}"
+history-entry: "&7{time} &f{first} &7({first_coins}) and &f{second} &7({second_coins}) &8{id}"
+history-open: "&a[View]"
+history-more: "&7There are older trades."
+history-next: "&a[Next page]"
+history-unknown: "&cNo single trade starts with {id}."
+history-in-game: "&cOnly players can open a trade."
+history-title: "&8{first} and {second}"
+history-gave: "&e{player} gave"
+history-coins: "&7Coins: &f{amount}"
+history-copy-hint: "&7Click an item for a copy."
+history-copied: "&aYou got a copy. The original stays with its owner."
+history-copy-no-room: "&cNot enough room in your inventory."
 
 reloaded: "&aRoyalTrade reloaded."
 

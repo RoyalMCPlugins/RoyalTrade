@@ -2,6 +2,7 @@ package com.mystipixel.royaltrade.trade;
 
 import com.mystipixel.royaltrade.RoyalTradePlugin;
 import com.mystipixel.royaltrade.gui.TradeMenu;
+import com.mystipixel.royaltrade.util.Amounts;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -11,6 +12,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryType;
+import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
@@ -31,6 +33,8 @@ import java.util.UUID;
  */
 public final class TradeListener implements Listener {
 
+    private static final long DELIVERY_RETRY_TICKS = 200L;
+
     private final RoyalTradePlugin plugin;
 
     // windows we closed on purpose; keyed to the exact window so a flag whose close never came
@@ -48,10 +52,6 @@ public final class TradeListener implements Listener {
         if (!(event.getWhoClicked() instanceof Player player)) {
             return;
         }
-        TradeSession session = plugin.trades().sessionOf(player);
-        if (session == null) {
-            return;
-        }
         boolean top = event.getClickedInventory() != null
                 && event.getClickedInventory().equals(event.getView().getTopInventory());
         if (!plugin.gui().isTradeView(player, event.getView().getTopInventory())) {
@@ -64,6 +64,10 @@ public final class TradeListener implements Listener {
         // cancel clicks in the player's own inventory too, or a shift-click bypasses the session
         event.setCancelled(true);
 
+        TradeSession session = plugin.trades().sessionOf(player);
+        if (session == null) {
+            return;                              // the window shows copies, so it stays locked to the end
+        }
         TradeSession.Side side = session.sideOf(player.getUniqueId());
         if (side == null) {
             return;
@@ -110,6 +114,7 @@ public final class TradeListener implements Listener {
             }
             boolean hadConfirmation = anyConfirmed(session);
             if (session.addItem(side, clicked)) {
+                plugin.trades().offered(player, clicked);
                 event.getClickedInventory().setItem(event.getSlot(), null);
                 afterChange(session, player, hadConfirmation);
             }
@@ -221,16 +226,56 @@ public final class TradeListener implements Listener {
         if (session != null && !session.finished()) {
             cancel(session, event.getPlayer(), false);
         }
+        plugin.trades().leaving(event.getPlayer());
+    }
+
+    /**
+     * A player is about to change RoyalSkyblock profile. An open trade ends now, so the offer goes back to the
+     * profile it came from. Returns why the change must wait, or null.
+     */
+    public String leaveProfile(Player player, boolean forced) {
+        plugin.trades().forgetRequests(player.getUniqueId());
+        TradeSession session = plugin.trades().sessionOf(player);
+        if (session != null && !session.finished()) {
+            awaitingCoins.remove(player.getUniqueId());
+            cancel(session, player, true);
+        }
+        if (forced) {
+            return null;                         // enterProfile follows up on the saves
+        }
+        return plugin.trades().isSaving(player) ? plugin.messages().raw("still-saving") : null;
+    }
+
+    /** A profile finished loading, on join or after a change: what the player is owed may be handed over now. */
+    public void enterProfile(Player player) {
+        // an older RoyalSkyblock only tells afterwards, so requests are dropped here too
+        plugin.trades().forgetRequests(player.getUniqueId());
+        // RoyalSkyblock writes in order: once a save asked for now is confirmed, the old profile's turn has passed
+        // too. If exactly that row could not be written, RoyalSkyblock logs it but can't tell us
+        plugin.trades().saveUnsettled(player);
+        if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
+        }
     }
 
     /** Hand back anything an unclean shutdown left owed to this player. */
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
+        // with RoyalSkyblock the inventory is only there once the profile is loaded, see enterProfile
+        if (!plugin.profiles().announcesProfiles()) {
+            enterProfile(player);
+        }
+    }
+
+    /** Hand back what a player offered before dying; it was owed rather than lost with the death drops. */
+    @EventHandler
+    public void onRespawn(PlayerPostRespawnEvent event) {
+        Player player = event.getPlayer();
         if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
             return;
         }
-        Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 1L);
     }
 
     private void deliverPending(Player player) {
@@ -238,11 +283,53 @@ public final class TradeListener implements Listener {
         if (Bukkit.getPlayer(player.getUniqueId()) != player) {
             return;
         }
-        int delivered = plugin.escrow().deliver(player);
-        if (delivered > 0) {
+        if (plugin.trades().deliveryWaits(player)) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), DELIVERY_RETRY_TICKS);
+            return;
+        }
+        deliverOwed(plugin, player, false);
+    }
+
+    /**
+     * Give a player what they are owed from cancelled or interrupted trades, as far as it fits. Also
+     * {@code /trade claim}, which {@code claimed} answers even when there is nothing to hand over.
+     */
+    public static void deliverOwed(RoyalTradePlugin plugin, Player player, boolean claimed) {
+        // a dead player's inventory is wiped or replaced on respawn; the respawn delivers instead
+        if (player.isDead()) {
+            return;
+        }
+        if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            if (claimed) {
+                plugin.messages().send(player, "claim-nothing");
+            }
+            return;
+        }
+        if (plugin.profiles().claimBlocked(player)) {
+            // still loading: enterProfile comes when it is done
+            if (claimed || plugin.profiles().profileLoaded(player)) {
+                plugin.messages().send(player, "claim-blocked");
+            }
+            return;
+        }
+        if (plugin.trades().deliveryWaits(player)) {
+            if (claimed) {
+                plugin.messages().send(player, "still-saving");
+            }
+            return;
+        }
+        if (plugin.trades().deliver(player) > 0) {
             plugin.messages().send(player, "returned-items");
         }
         if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            plugin.messages().send(player, "returned-partial");
+        }
+    }
+
+    /** After a cancel: tell a living player when some of their offer didn't fit and is waiting for them. */
+    public static void noteHeldBack(RoyalTradePlugin plugin, Player player) {
+        if (player != null && player.isOnline() && !player.isDead()
+                && !plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
             plugin.messages().send(player, "returned-partial");
         }
     }
@@ -261,17 +348,18 @@ public final class TradeListener implements Listener {
         }
         plugin.textInput().request(player,
                 List.of(plugin.messages().raw("coins-prompt-title"), plugin.messages().raw("coins-prompt")),
-                typed -> applyCoins(player, typed));
+                typed -> applyCoins(player, session, typed));
     }
 
-    // typed is null when no answer is coming
-    private void applyCoins(Player player, String typed) {
+    // typed is null when no answer is coming; prompted is the trade the prompt was opened for
+    void applyCoins(Player player, TradeSession prompted, String typed) {
         if (typed == null && plugin.textInput().isWaiting(player)) {
             return;                      // a newer coin prompt is up and still needs awaitingCoins
         }
         awaitingCoins.remove(player.getUniqueId());
         TradeSession session = plugin.trades().sessionOf(player);
-        if (session == null) {
+        // a late answer from an older trade's prompt must not touch a newer trade
+        if (session == null || session != prompted) {
             return;
         }
         if (typed == null && !screenFree(player)) {
@@ -295,17 +383,17 @@ public final class TradeListener implements Listener {
             return;
         }
 
-        double amount;
-        try {
-            amount = Double.parseDouble(typed.replace(",", "").replace("$", ""));
-        } catch (NumberFormatException e) {
+        double entered = Amounts.parse(typed);
+        double amount = Double.isNaN(entered) ? entered : plugin.economy().round(entered);
+        // a fraction the economy can't hold would silently become no offer at all
+        if (Double.isNaN(amount) || amount == 0 && entered > 0) {
             plugin.messages().send(player, "coins-invalid");
             reopen(player, session);
             return;
         }
-        // parseDouble accepts "NaN" and "Infinity", and NaN passes every < check
-        if (!Double.isFinite(amount) || amount < 0) {
-            plugin.messages().send(player, "coins-invalid");
+        double limit = coinLimit(session);
+        if (limit > 0 && amount > limit) {
+            plugin.messages().send(player, "coins-over-limit", Map.of("amount", plugin.economy().format(limit)));
             reopen(player, session);
             return;
         }
@@ -321,10 +409,30 @@ public final class TradeListener implements Listener {
         plugin.messages().send(player, "coins-set",
                 Map.of("amount", plugin.economy().format(amount)));
         Player other = Bukkit.getPlayer(session.other(side).playerId());
+        double received = plugin.trades().afterTax(session, amount);
+        if (received < amount) {
+            Map<String, String> tax = Map.of("player", session.other(side).playerName(),
+                    "received", plugin.economy().format(received),
+                    "tax", plugin.economy().format(amount - received));
+            plugin.messages().send(player, "coins-tax", tax);
+            if (other != null) {
+                plugin.messages().send(other, "coins-tax", tax);
+            }
+        }
         if (other != null && hadConfirmation) {
             plugin.messages().send(other, "confirm-reset");
         }
         reopen(player, session);
+    }
+
+    // wealth moving to or from a throwaway account is what the lower limit is for, so either side counts
+    private double coinLimit(TradeSession session) {
+        boolean young = false;
+        for (TradeSession.Side side : List.of(session.a(), session.b())) {
+            Player player = Bukkit.getPlayer(side.playerId());
+            young |= player != null && plugin.econGuard().isYoung(player);
+        }
+        return plugin.rules().coinLimit(young);
     }
 
     private static boolean screenFree(Player player) {
@@ -365,12 +473,18 @@ public final class TradeListener implements Listener {
             plugin.gui().forget(p);
             if (p.equals(actor)) {
                 if (tellActor) {
-                    plugin.messages().send(p, "cancelled");
+                    // whoever died gets their offer after the respawn, not now
+                    if (p.isDead() && !plugin.escrow().pendingFor(p.getUniqueId()).isEmpty()) {
+                        plugin.messages().send(p, "cancelled-dead");
+                    } else {
+                        plugin.messages().send(p, "cancelled");
+                    }
                 }
             } else {
                 plugin.messages().send(p, "cancelled-by-other",
                         Map.of("player", actor.getName()));
             }
+            noteHeldBack(plugin, p);
         }
     }
 }

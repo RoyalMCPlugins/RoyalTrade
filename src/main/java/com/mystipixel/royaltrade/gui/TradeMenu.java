@@ -1,11 +1,11 @@
 package com.mystipixel.royaltrade.gui;
 
+import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royaltrade.util.Bundled;
 import com.mystipixel.royaltrade.util.Text;
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -47,6 +47,15 @@ public final class TradeMenu {
     /** One item's look before placeholders are filled; {@code name} null keeps the vanilla name. */
     public record Look(Material material, String name, List<String> lore) {
 
+        Look with(List<String> extraLore) {
+            if (extraLore.isEmpty()) {
+                return this;
+            }
+            List<String> all = new ArrayList<>(lore);
+            all.addAll(extraLore);
+            return new Look(material, name, all);
+        }
+
         /** Placeholders filled, then colour codes translated. */
         public Look fill(Map<String, String> placeholders) {
             List<String> lines = new ArrayList<>(lore.size());
@@ -76,15 +85,9 @@ public final class TradeMenu {
         this.looks = looks;
     }
 
-    /** Copies the jar's gui/trade.yml out if the server has none, then reads the server's file. */
-    public static TradeMenu load(File dataFolder, Logger logger) {
-        File file = new File(dataFolder, "gui/trade.yml");
-        try {
-            Bundled.copyIfMissing("gui/trade.yml", file);
-        } catch (java.io.IOException e) {
-            logger.warning("Could not write gui/trade.yml; using the built-in trade window: " + e.getMessage());
-        }
-        return parse(YamlConfiguration.loadConfiguration(file), Bundled.yaml("gui/trade.yml"), logger);
+    /** Reads the server's file; whatever it lacks comes from the jar's copy. */
+    public static TradeMenu load(ConfigFile file, Logger logger) {
+        return parse(file.yaml(), Bundled.yaml(file.name()), logger);
     }
 
     static TradeMenu parse(YamlConfiguration server, YamlConfiguration bundled, Logger logger) {

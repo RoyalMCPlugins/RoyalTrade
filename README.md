@@ -62,7 +62,18 @@ request-cooldown-seconds: 5
 same-world-only: true        # refuse cross-world trades
 max-distance: -1             # blocks; -1 disables
 min-playtime-hours: 0        # refuse trades involving very new accounts; 0 disables
+
+max-coins-per-trade: 0       # most coins one player can offer; 0 is no limit
+max-coins-young-account: 0   # lower limit when either account is young by EconGuard's rule
+coin-tax-percent: 0          # share of traded coins removed from the economy
+shift-right-click-to-trade: false
+scam-warnings: false         # mark renamed items, warn a player who gets nothing back
+show-bazaar-values: false    # what the offered items cost at RoyalBazaar
 ```
+
+Coins can be typed as `1500`, `1,500`, `1.5k`, `2m` or `1b`. They are rounded to the digits your economy keeps.
+With a coin tax, both players are told what the receiver will get when the coins are offered. `trades.log`
+lists the coins that were offered, before tax.
 
 The protections above are not configurable. A trade window with the safety off is worse than no trade
 window, because players trust it.
@@ -75,14 +86,29 @@ All chat text is in `messages.yml`, and the trade window's title, layout, items 
 `gui/trade.yml`. A key missing from either file uses the default shipped in the jar, so files from
 an older version keep working without being rewritten.
 
+A `config.yml` that isn't valid YAML stops the plugin at startup, because starting without your blocked
+items and limits would be worse. The log names the line. A broken `messages.yml` or `gui/trade.yml` is
+reported and the built-in version is used. On `/trade reload` a broken file keeps its last good values
+and you are told which one it is.
+
 ---
 
 ## Commands
 
 ```
-/trade <player>     Send a request, or accept one already waiting from that player
-/trade reload       Reload config and messages          (royaltrade.admin)
+/trade <player>     Send a request, or accept one already waiting from that player   (royaltrade.trade)
+/trade with <player>  The same, for a player whose name is also a subcommand         (royaltrade.trade)
+/trade deny <player>  Turn down a request                                            (royaltrade.trade)
+/trade toggle       Block or allow incoming trade requests                           (royaltrade.trade)
+/trade claim        Take items from a cancelled trade that did not fit at the time
+/trade log <player> [page]   A player's past trades, with trade history on           (royaltrade.log)
+/trade view <id>    Open a past trade; admins can click an item for a copy           (royaltrade.log)
+/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed (royaltrade.admin)
+/trade reload       Reload config and messages                                       (royaltrade.admin)
 ```
+
+`royaltrade.trade` is given to everyone by default. A player without it can't send or accept trades,
+and nobody can open a trade with them. Players you can't see (vanished staff) count as offline.
 
 One command does both halves deliberately. The second player types what the first player typed, so
 there is no separate accept command that could land on a trade they did not mean to join.
@@ -108,10 +134,23 @@ its text.
 When EconGuard's `enforcement.block-flagged-trades` is on, a flagged player cannot send, accept or
 complete a trade. The other player is only told they can't trade with that person right now.
 
-**RoyalSkyblock** (2026.41.2 or newer) is asked to save both players' profiles as soon as a trade
-completes. RoyalSkyblock keeps inventories in its own profile store, so without this a crash before its
-next autosave could hand one side's items back. Older versions without the save call log one warning
-and trades carry on as before.
+**RoyalSkyblock** keeps inventories in its own profile store, so RoyalTrade asks it to save a player as soon as
+trade items reach or leave them. Items that were handed over stay on record in `escrow.yml` until
+RoyalSkyblock confirms the save. A crash in between hands them over again instead of losing them.
+
+Profiles that may not trade, such as Ironman, are stopped when a request is sent, when it is accepted and
+again before the trade completes. Items owed from a cancelled trade wait until the player is on a profile that
+may trade. Changing profile ends an open trade first, so the offer returns to the profile it came from.
+
+An older RoyalSkyblock (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
+blocks the typed `/trade` command on Ironman profiles.
+
+**PlaceholderAPI** gets `%royaltrade_in_trade%`, `%royaltrade_partner%`, `%royaltrade_requests_blocked%` and
+`%royaltrade_owed%` (how many items are waiting for the player).
+
+**Other plugins** can listen to the events in `com.mystipixel.royaltrade.api`. `TradeRequestEvent`,
+`TradeAcceptEvent` and `TradeSettleEvent` can be cancelled; the plugin that cancels tells the player why.
+`TradeCompleteEvent` reports what changed hands.
 
 ---
 
@@ -120,7 +159,11 @@ and trades carry on as before.
 Every completed trade is appended to `trades.log`: timestamp, both players and UUIDs, every stack
 with its custom name, and both coin amounts.
 
-A flat file rather than a database on purpose. The question this answers is "what did these two trade
+Set `monthly-trade-log` to start a new file each month. Turn on `history` in `config.yml` to also keep every trade
+with its real items in SQLite or MySQL, so staff can list a player's trades, open one in a window and hand out a
+copy of an item. Each copy is written to the server log. If the database can't be opened, only the history is off.
+
+The log is a flat file on purpose. The question this answers is "what did these two trade
 on Tuesday", asked days later by an admin, and `grep` answers it without a query tool or a
 dependency.
 

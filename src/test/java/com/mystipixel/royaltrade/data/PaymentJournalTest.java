@@ -156,4 +156,24 @@ class PaymentJournalTest {
         j.discard(id);
         assertTrue(j.pending().isEmpty());
     }
+    @Test void staffCanCloseAnUnknownPaymentWithANote() {
+        var j = journal(); j.begin(id, owner, other, "test");
+        assertThrows(IllegalStateException.class, () -> j.attempt(id, "credit", owner, 5, true,
+                () -> { throw new IllegalStateException("provider may have paid"); }));
+        j.close();
+        var restarted = journal();
+        restarted.resolve(id, Map.of("by", "admin", "note", "paid by hand"));
+        assertTrue(restarted.pending().isEmpty());
+        Properties closed = restarted.read(id);
+        assertEquals("paid by hand", closed.getProperty("resolved.note"));
+        assertEquals("IN_FLIGHT", closed.getProperty("leg.credit.status"));
+        assertThrows(IllegalStateException.class, () -> restarted.resolve(id, Map.of()));
+    }
+    @Test void onlyOldClosedReceiptsAreDeleted() throws Exception {
+        var j = journal(); j.begin(id, owner, other, "test"); j.complete(id);
+        UUID held = UUID.randomUUID(); j.begin(held, owner, other, "test"); j.flush();
+        assertEquals(0, j.deleteReceiptsBefore(System.currentTimeMillis() - 60_000));
+        assertEquals(1, j.deleteReceiptsBefore(System.currentTimeMillis() + 60_000));
+        assertEquals(Set.of(held), j.pending().keySet());
+    }
 }

@@ -1,6 +1,11 @@
 package com.mystipixel.royaltrade.gui;
 
+import com.mystipixel.royaltrade.config.TradeRules;
+import com.mystipixel.royaltrade.hooks.BazaarPrices;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
+import com.mystipixel.royaltrade.message.MessageManager;
+import com.mystipixel.royaltrade.util.Text;
+import net.kyori.adventure.text.Component;
 import com.mystipixel.royaltrade.trade.TradeSession;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -8,11 +13,13 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * The trade window. Each player gets their own inventory so "your offer" is always on the left;
@@ -28,14 +35,25 @@ public final class TradeGui {
     private final LongSupplier settleMillis;
     private final LongSupplier confirmDelayMillis;
     private final Map<UUID, View> views = new HashMap<>();
+    private final Supplier<TradeRules> rules;
+    private final MessageManager messages;
+    private final BazaarPrices bazaar;
+    // the value of an offer until it changes: windows are redrawn every second
+    private record Valued(List<ItemStack> items, double value) {
+    }
+
+    private final Map<UUID, Valued> values = new HashMap<>();
     private TradeMenu menu;
 
     public TradeGui(EconomyHook economy, LongSupplier settleMillis, LongSupplier confirmDelayMillis,
-                    TradeMenu menu) {
+                    TradeMenu menu, Supplier<TradeRules> rules, MessageManager messages, BazaarPrices bazaar) {
         this.economy = economy;
         this.settleMillis = settleMillis;
         this.confirmDelayMillis = confirmDelayMillis;
         this.menu = menu;
+        this.rules = rules;
+        this.messages = messages;
+        this.bazaar = bazaar;
     }
 
     /** The layout for trades opened from now on. */
@@ -83,6 +101,7 @@ public final class TradeGui {
 
     public void forget(Player player) {
         views.remove(player.getUniqueId());
+        values.remove(player.getUniqueId());
     }
 
     /** Redraw both windows from the session. The only way either view changes. */
@@ -106,12 +125,13 @@ public final class TradeGui {
             inv.setItem(i, filler == null ? null : item(filler.fill(Map.of())));
         }
         fill(inv, layout.myOffer(), viewer.offered());
-        fill(inv, layout.theirOffer(), them.offered());
+        boolean warnings = rules.get().scamWarnings();
+        fill(inv, layout.theirOffer(), warnings ? them.offered().stream().map(this::markRenamed).toList() : them.offered());
 
         place(inv, layout, TradeMenu.MY_COINS, coinState(viewer.coins()),
-                Map.of("amount", economy.format(viewer.coins())));
+                Map.of("amount", economy.format(viewer.coins())), notes(session, viewer));
         place(inv, layout, TradeMenu.THEIR_COINS, coinState(them.coins()),
-                Map.of("amount", economy.format(them.coins())));
+                Map.of("amount", economy.format(them.coins())), notes(session, them));
 
         boolean settling = session.state() == TradeSession.State.SETTLING;
         long secondsLeft = 0;
@@ -122,17 +142,57 @@ public final class TradeGui {
         long blocked = session.confirmBlockedFor(System.currentTimeMillis(), confirmDelayMillis.getAsLong());
         // live countdowns, re-rendered each second; a static label reads as a hang
         Map<String, String> countdown = Map.of("seconds", String.valueOf(secondsLeft));
+        List<String> nothingBack = warnings && !viewer.isEmpty() && them.isEmpty()
+                ? List.of("", messages.raw("warn-nothing-back")) : List.of();
         if (settling) {
-            place(inv, layout, TradeMenu.MY_CONFIRM, "settling", countdown);
+            place(inv, layout, TradeMenu.MY_CONFIRM, "settling", countdown, nothingBack);
         } else if (blocked > 0) {
             place(inv, layout, TradeMenu.MY_CONFIRM, "waiting",
-                    Map.of("seconds", String.valueOf((blocked + 999) / 1000)));
+                    Map.of("seconds", String.valueOf((blocked + 999) / 1000)), nothingBack);
         } else {
-            place(inv, layout, TradeMenu.MY_CONFIRM, viewer.confirmed() ? "confirmed" : "unconfirmed", Map.of());
+            place(inv, layout, TradeMenu.MY_CONFIRM, viewer.confirmed() ? "confirmed" : "unconfirmed", Map.of(),
+                    nothingBack);
         }
         place(inv, layout, TradeMenu.THEIR_CONFIRM,
-                settling ? "settling" : them.confirmed() ? "confirmed" : "unconfirmed", countdown);
-        place(inv, layout, TradeMenu.CANCEL, TradeMenu.PLAIN, Map.of());
+                settling ? "settling" : them.confirmed() ? "confirmed" : "unconfirmed", countdown, List.of());
+        place(inv, layout, TradeMenu.CANCEL, TradeMenu.PLAIN, Map.of(), List.of());
+    }
+
+    private List<String> notes(TradeSession session, TradeSession.Side side) {
+        List<String> notes = new ArrayList<>();
+        if (session.taxPercent() > 0 && side.coins() > 0) {
+            notes.add(messages.raw("coins-after-tax").replace("{amount}", economy.format(session.afterTax(side.coins(), economy::round))));
+        }
+        if (rules.get().bazaarValues()) {
+            notes.addAll(valueLines(side));
+        }
+        return notes;
+    }
+
+    private List<String> valueLines(TradeSession.Side side) {
+        List<ItemStack> items = side.offered();
+        Valued known = values.get(side.playerId());
+        if (known == null || !known.items().equals(items)) {
+            known = new Valued(items, bazaar.value(items));
+            values.put(side.playerId(), known);
+        }
+        return known.value() <= 0 ? List.of()
+                : List.of(messages.raw("bazaar-value").replace("{amount}", economy.format(known.value())));
+    }
+
+    // dirt renamed "Diamond Block" is the oldest trick there is. An item another plugin made carries its data
+    // and is supposed to have its own name. Only the shown copy is marked
+    private ItemStack markRenamed(ItemStack stack) {
+        ItemMeta meta = stack.hasItemMeta() ? stack.getItemMeta() : null;
+        if (meta == null || !meta.hasDisplayName() || !meta.getPersistentDataContainer().isEmpty()) {
+            return stack;
+        }
+        List<Component> lore = new ArrayList<>(meta.hasLore() ? meta.lore() : List.of());
+        lore.add(Text.chat(messages.raw("warn-renamed")).append(Component.translatable(stack.translationKey())));
+        meta.lore(lore);
+        ItemStack shown = stack.clone();
+        shown.setItemMeta(meta);
+        return shown;
     }
 
     private static String coinState(double amount) {
@@ -153,10 +213,10 @@ public final class TradeGui {
     }
 
     private static void place(Inventory inv, TradeMenu layout, String button, String state,
-                              Map<String, String> placeholders) {
+                              Map<String, String> placeholders, List<String> extraLore) {
         int slot = layout.slotOf(button);
         if (slot >= 0 && slot < inv.getSize()) {
-            inv.setItem(slot, item(layout.look(button, state).fill(placeholders)));
+            inv.setItem(slot, item(layout.look(button, state).with(extraLore).fill(placeholders)));
         }
     }
 
