@@ -56,6 +56,9 @@ class SettlementJournalTest {
         Inventory probe = mock(Inventory.class);
         when(probe.addItem(any(ItemStack[].class))).thenReturn(new HashMap<>());
         bukkit.when(() -> Bukkit.createInventory(null, 36)).thenReturn(probe);
+        bukkit.when(Bukkit::getPluginManager).thenReturn(mock(org.bukkit.plugin.PluginManager.class));
+        bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+        when(escrow.handTo(any(), any())).thenCallRealMethod();
         when(economy.has(any(), anyDouble())).thenReturn(true);
         when(guard.allow(any())).thenReturn(true);
         session = manager.open(a, b);

@@ -45,7 +45,18 @@ class TradeCommandTest {
         target = player("target");
         when(sender.canSee(target)).thenReturn(true);
         bukkit = mockStatic(Bukkit.class);
+        cancelling(false);
+        when(plugin.econGuard().allow(any())).thenReturn(true);
+        when(plugin.toggles()).thenReturn(mock(com.mystipixel.royaltrade.data.TradeToggles.class));
+        when(plugin.gui()).thenReturn(mock(com.mystipixel.royaltrade.gui.TradeGui.class));
         bukkit.when(() -> Bukkit.getPlayerExact("target")).thenReturn(target);
+    }
+    private org.bukkit.plugin.PluginManager cancelling(boolean cancel) {
+        org.bukkit.plugin.PluginManager plugins = mock(org.bukkit.plugin.PluginManager.class);
+        doAnswer(call -> { ((org.bukkit.event.Cancellable) call.getArgument(0)).setCancelled(cancel); return null; })
+                .when(plugins).callEvent(any());
+        bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
+        return plugins;
     }
     @AfterEach void close() { bukkit.close(); }
 
@@ -86,6 +97,24 @@ class TradeCommandTest {
         run("target");
         verify(messages).send(sender, "they-cannot-trade", Map.of("player", "target"));
         verify(trades, never()).request(any(), any(), anyLong());
+    }
+    @Test void aRequestIsSentUnlessAnotherPluginStopsIt() {
+        cancelling(true);
+        run("target");
+        verify(trades, never()).request(any(), any(), anyLong());
+        verifyNoInteractions(messages);                      // whoever stopped it says why
+        cancelling(false);
+        run("target");
+        verify(trades).request(eq(sender), eq(target), anyLong());
+    }
+    @Test void acceptingOpensTheTradeUnlessAnotherPluginStopsIt() {
+        when(trades.hasRequest(eq(sender), eq(target), anyLong())).thenReturn(true);
+        cancelling(true);
+        run("target");
+        verify(trades, never()).open(any(), any());
+        cancelling(false);
+        run("target");
+        verify(trades).open(sender, target);
     }
     @Test void claimingNeedsNoTradePermission() {
         when(sender.hasPermission(TradeCommand.TRADE_PERMISSION)).thenReturn(false);
