@@ -84,7 +84,7 @@ class TradeManagerTest {
         assertEquals(1, session.a().offered().size());
         verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
         verifyNoInteractions(log);
-        verify(guard, never()).trade(any(), any(), anyDouble(), anyDouble(), anyList(), anyList());
+        verify(guard, never()).trade(any(), any(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyList(), anyList());
         verify(skyblock, never()).saveNow(a.getUniqueId(), b.getUniqueId());
     }
     @Test void failedRefundCannotBeRetriedAsANewChargeOrCancelledForItems() {
@@ -258,7 +258,7 @@ class TradeManagerTest {
     }
     @Test void completedTradeIsReportedWithTheItemsEachSideGave() {
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
-        verify(guard).trade(eq(a), eq(b), eq(10.0), eq(20.0), argThat(l -> l.size() == 1), argThat(List::isEmpty));
+        verify(guard).trade(eq(a), eq(b), eq(10.0), eq(20.0), eq(0.0), eq(0.0), argThat(l -> l.size() == 1), argThat(List::isEmpty));
     }
     @Test void aSecondRequestDoesNotReplaceTheFirst() {
         Player c = player("c");
