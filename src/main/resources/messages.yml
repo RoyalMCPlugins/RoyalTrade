@@ -55,6 +55,10 @@ no-economy: "&cNo economy is installed, so coins cannot be traded."
 
 returned-items: "&aYour items from a trade that didn't finish are back in your inventory."
 returned-partial: "&eSome of your trade items did not fit. Make room, then type &f/trade claim&e."
+# On a RoyalSkyblock profile that may not trade, such as Ironman.
+claim-blocked: "&eYou can't take trade items on this profile. They keep waiting: switch profile, then type &f/trade claim&e."
+# Shown when a RoyalSkyblock profile change has to wait for a trade's items to be saved.
+still-saving: "&cYour trade items are still being saved. Try again in a moment."
 claim-nothing: "&7No trade items are waiting for you."
 
 # Sent when EconGuard refuses a trade.

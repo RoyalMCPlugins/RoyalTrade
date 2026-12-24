@@ -2,6 +2,7 @@ package com.mystipixel.royaltrade;
 
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royalcommon.util.Startup;
 import com.mystipixel.royaltrade.command.TradeCommand;
 import com.mystipixel.royaltrade.data.Escrow;
@@ -11,7 +12,7 @@ import com.mystipixel.royaltrade.gui.TradeGui;
 import com.mystipixel.royaltrade.gui.TradeMenu;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
-import com.mystipixel.royalcommon.hooks.SkyblockSave;
+import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
 import com.mystipixel.royaltrade.message.MessageManager;
 import com.mystipixel.royaltrade.trade.TradeListener;
 import com.mystipixel.royaltrade.trade.TradeManager;
@@ -39,7 +40,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
     private MessageManager messages;
     private EconomyHook economy;
     private EconGuardHook econGuard;
-    private SkyblockSave skyblockSave;
+    private SkyblockProfiles profiles;
     private Escrow escrow;
     private com.mystipixel.royaltrade.data.PaymentJournal payments;
     private TradeLog log;
@@ -107,8 +108,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         }
 
         econGuard = new EconGuardHook(getLogger());
-        skyblockSave = new SkyblockSave(getLogger());
-        trades = new TradeManager(economy, escrow, log, econGuard, skyblockSave, payments, (task, ticks) -> {
+        trades = new TradeManager(economy, escrow, log, econGuard, new SkyblockSave(getLogger()), payments, (task, ticks) -> {
             if (isEnabled()) {
                 getServer().getScheduler().runTaskLater(this, task, ticks);
             }
@@ -126,7 +126,21 @@ public final class RoyalTradePlugin extends JavaPlugin {
             getCommand("trade").setTabCompleter(command);
         }
         getServer().getPluginManager().registerEvents(command, this);
-        getServer().getPluginManager().registerEvents(new TradeListener(this), this);
+        TradeListener listener = new TradeListener(this);
+        getServer().getPluginManager().registerEvents(listener, this);
+        profiles = new SkyblockProfiles(this, new SkyblockProfiles.Handler() {
+            @Override
+            public String leaving(Player player, boolean forced) {
+                return listener.leaveProfile(player, forced);
+            }
+
+            @Override
+            public void entered(Player player) {
+                listener.enterProfile(player);
+            }
+        });
+        getServer().getPluginManager().registerEvents(profiles, this);
+        profiles.connect();
         getServer().getPluginManager().registerEvents(textInput, this);
 
         // once a second is enough: the settle window is measured in seconds
@@ -168,6 +182,9 @@ public final class RoyalTradePlugin extends JavaPlugin {
             closeTradeWindow(b);
             // cancel open trades so escrow is returned or queued, not left only in memory
             trades.cancel(session);
+        }
+        if (trades != null) {
+            trades.close();
         }
         if (escrow != null) {
             escrow.close();
@@ -280,6 +297,9 @@ public final class RoyalTradePlugin extends JavaPlugin {
             if (b != null) messages.send(b, "payment-recovery");
             return;
         }
+        if (session.finished()) {
+            return;                              // another plugin ended it at the last moment
+        }
         session.abortSettling();
         String key = switch (failure) {
             case INSUFFICIENT_FUNDS -> "not-enough-money";
@@ -293,7 +313,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         // a restriction or a refused item won't clear by confirming again, so it ends the trade like
         // a departure and every offered item goes back to its owner
         if (failure == TradeManager.Failure.OFFLINE || failure == TradeManager.Failure.RESTRICTED
-                || failure == TradeManager.Failure.REFUSED_ITEM) {
+                || failure == TradeManager.Failure.REFUSED_ITEM || failure == TradeManager.Failure.STOPPED) {
             trades.cancel(session);
             closeBoth(a, b);
         } else {
@@ -356,8 +376,8 @@ public final class RoyalTradePlugin extends JavaPlugin {
         return trades;
     }
 
-    public SkyblockSave skyblockSave() {
-        return skyblockSave;
+    public SkyblockProfiles profiles() {
+        return profiles;
     }
 
     public EconGuardHook econGuard() {

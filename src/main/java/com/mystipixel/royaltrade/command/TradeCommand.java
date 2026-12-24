@@ -1,6 +1,8 @@
 package com.mystipixel.royaltrade.command;
 
 import com.mystipixel.royaltrade.RoyalTradePlugin;
+import com.mystipixel.royaltrade.api.TradeAcceptEvent;
+import com.mystipixel.royaltrade.api.TradeRequestEvent;
 import com.mystipixel.royaltrade.trade.TradeSession;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
@@ -8,6 +10,8 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Cancellable;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -115,6 +119,9 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
 
         // already invited by this player: this is the acceptance
         if (plugin.trades().hasRequest(player, target, plugin.requestExpiryMillis())) {
+            if (stopped(new TradeAcceptEvent(player, target))) {
+                return true;
+            }
             plugin.trades().clearRequest(player, target);
             TradeSession session = plugin.trades().open(player, target);
             plugin.gui().open(session, player, target);
@@ -135,12 +142,21 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             plugin.messages().send(player, "request-cooldown");
             return true;
         }
+        if (stopped(new TradeRequestEvent(player, target))) {
+            return true;
+        }
         lastRequest.put(player.getUniqueId(), now);
 
         plugin.trades().request(player, target, plugin.requestExpiryMillis());
         plugin.messages().send(player, "request-sent", Map.of("player", target.getName()));
         plugin.messages().send(target, "request-received", Map.of("player", player.getName()));
         return true;
+    }
+
+    // whoever cancels the event tells the player why
+    private static <E extends Event & Cancellable> boolean stopped(E event) {
+        Bukkit.getPluginManager().callEvent(event);
+        return event.isCancelled();
     }
 
     @EventHandler

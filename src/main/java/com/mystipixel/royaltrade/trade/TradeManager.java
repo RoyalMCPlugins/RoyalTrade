@@ -1,5 +1,7 @@
 package com.mystipixel.royaltrade.trade;
 
+import com.mystipixel.royaltrade.api.TradeCompleteEvent;
+import com.mystipixel.royaltrade.api.TradeSettleEvent;
 import com.mystipixel.royaltrade.data.Escrow;
 import com.mystipixel.royaltrade.data.PaymentJournal;
 import java.util.HashSet;
@@ -37,6 +39,8 @@ public final class TradeManager {
         RECOVERY_REQUIRED,
         /** EconGuard's veto refused one of the players. */
         RESTRICTED,
+        /** Another plugin cancelled the {@link TradeSettleEvent}, and told the players why. */
+        STOPPED,
         /** An offered item may no longer be traded, e.g. escrowed before an update or a config reload. */
         REFUSED_ITEM
     }
@@ -48,6 +52,7 @@ public final class TradeManager {
 
     // the first offer change is written at once; later ones inside this window share one more write
     private static final long WRITE_WINDOW_TICKS = 10L;
+    private static final long SAVE_RETRY_TICKS = 100L;
 
     private final PaymentJournal payments;
     private final Logger logger;
@@ -68,8 +73,10 @@ public final class TradeManager {
     private final Map<UUID, Long> savesDue = new HashMap<>();
     // players whose offer changed since the last escrow write; their save waits for the next one
     private final Set<UUID> staged = new HashSet<>();
-    // items taken back out of an offer; escrow keeps them until the owner's data is saved with them
-    private final Map<UUID, List<ItemStack>> returned = new HashMap<>();
+    // players whose last save failed or could not be confirmed
+    private final Set<UUID> saveFailed = new HashSet<>();
+    // set at shutdown; a save answered after that may arrive on another thread and is ignored
+    private volatile boolean closed;
     private boolean writeWindowOpen;
     private boolean stagedInWindow;
     // target -> (requester -> sent at); several per target so a second request can't wipe the first
@@ -144,7 +151,12 @@ public final class TradeManager {
      * player's data has been saved with the item back in it.
      */
     public void returnedTo(Player player, ItemStack stack) {
-        returned.computeIfAbsent(player.getUniqueId(), k -> new ArrayList<>()).add(stack);
+        escrow.handOver(player.getUniqueId(), List.of(stack));
+    }
+
+    /** Note an item put into an offer, before {@link #persist}: the offer's own record covers it now. */
+    public void offered(Player player, ItemStack stack) {
+        escrow.takenBack(player.getUniqueId(), stack);
     }
 
     // not deferred: if an autosave or another plugin saves the player while the item they just offered
@@ -181,8 +193,7 @@ public final class TradeManager {
     private void persistNow(UUID id, TradeSession session) {
         UUID a = session.a().playerId();
         UUID b = session.b().playerId();
-        if (escrow.isDurable() && !staged.contains(a) && !staged.contains(b)
-                && !returned.containsKey(a) && !returned.containsKey(b)) {
+        if (escrow.isDurable() && !staged.contains(a) && !staged.contains(b)) {
             saveIfDue(a);
             saveIfDue(b);
             return;
@@ -194,17 +205,12 @@ public final class TradeManager {
         savesDue.remove(a);
         savesDue.remove(b);
         saveInventories(session);
-        // a held trade's escrow must show only the offers, not what was already taken back
-        if (returned.remove(a) != null | returned.remove(b) != null) {
-            holdEscrow(id, session);
-            escrow.flush();
-        }
     }
 
     // only called once escrow is fully on disk, so any save still owed is safe now
     private void saveIfDue(UUID player) {
         if (savesDue.remove(player) != null) {
-            saveWithProfile(Bukkit.getPlayer(player));
+            savePlayer(Bukkit.getPlayer(player));
         }
     }
 
@@ -213,53 +219,39 @@ public final class TradeManager {
     }
 
     private Map<UUID, List<ItemStack>> offers(TradeSession session) {
-        return Map.of(session.a().playerId(), withReturned(session.a()),
-                session.b().playerId(), withReturned(session.b()));
-    }
-
-    private List<ItemStack> withReturned(TradeSession.Side side) {
-        List<ItemStack> back = returned.get(side.playerId());
-        if (back == null) {
-            return side.offered();
-        }
-        List<ItemStack> all = new ArrayList<>(side.offered());
-        all.addAll(back);
-        return all;
+        return Map.of(session.a().playerId(), session.a().offered(), session.b().playerId(), session.b().offered());
     }
 
     // a player whose escrow changed again since waits for that newer write
     private void saveDue() {
         long durable = escrow.durableSeq();
-        List<UUID> saved = new ArrayList<>();
-        savesDue.entrySet().removeIf(due -> {
-            if (due.getValue() > durable || staged.contains(due.getKey())) {
+        List<UUID> due = new ArrayList<>();
+        savesDue.entrySet().removeIf(entry -> {
+            if (entry.getValue() > durable || staged.contains(entry.getKey())) {
                 return false;
             }
-            saveWithProfile(Bukkit.getPlayer(due.getKey()));
-            saved.add(due.getKey());
+            due.add(entry.getKey());
             return true;
         });
-        saved.forEach(this::dropReturned);
+        due.forEach(player -> savePlayer(Bukkit.getPlayer(player)));
     }
 
-    // the player's saved data now has what they took back, so escrow can let go of it
-    private void dropReturned(UUID player) {
-        if (returned.remove(player) == null) {
-            return;
-        }
-        TradeSession session = byPlayer.get(player);
-        UUID id = session == null ? null : ids.get(session);
-        if (id != null) {
-            escrow.stage(id, offers(session));
-            scheduleWrite();
-        }
-    }
-
-    // a failed save is logged, not thrown
-    private void saveInventory(Player player) {
+    /**
+     * Save a player so that what escrow handed them, or took from them, survives a crash. Under RoyalSkyblock
+     * the inventory comes from the profile row on join, so that row is what counts; it is written in the
+     * background, and escrow keeps its record of the items until the write is confirmed.
+     */
+    private void savePlayer(Player player) {
         if (player == null || !player.isOnline()) {
             return;
         }
+        UUID id = player.getUniqueId();
+        long mark = escrow.mark();
+        if (skyblockSave.canConfirm()) {
+            skyblockSave.saveNowAsync(id).thenAccept(saved -> onMainThread(() -> saveAnswered(player, mark, saved)));
+            return;
+        }
+        // a RoyalSkyblock that can't confirm a write: ask for the save and trust it
         try {
             player.saveData();
         } catch (RuntimeException e) {
@@ -267,21 +259,102 @@ public final class TradeManager {
                     + "'s data after a trade change; a crash before the next autosave may disagree"
                     + " with escrow.", e);
         }
+        skyblockSave.saveNow(id);
+        saveAnswered(player, mark, true);
     }
 
-    // under RoyalSkyblock the vanilla file is replaced by the profile row on join, so the row must follow
-    // every change escrow relies on too. Its save is asynchronous and folded to one a second, which
-    // narrows the crash window to about that; settlement itself saves the profiles once the receipt closes
-    private void saveWithProfile(Player player) {
-        saveInventory(player);
-        if (player != null && player.isOnline()) {
-            skyblockSave.saveNow(player.getUniqueId());
+    private void onMainThread(Runnable task) {
+        if (closed) {
+            return;
+        }
+        if (Bukkit.isPrimaryThread()) {
+            task.run();
+        } else {
+            scheduler.later(task, 1L);
+        }
+    }
+
+    private void saveAnswered(Player player, long mark, boolean saved) {
+        UUID id = player.getUniqueId();
+        if (closed) {
+            return;
+        }
+        if (saved) {
+            saveFailed.remove(id);
+            if (escrow.settle(id, mark)) {
+                scheduleWrite();
+            }
+            return;
+        }
+        if (!escrow.isUnsettled(id)) {
+            return;
+        }
+        if (Bukkit.getPlayer(id) != player) {
+            // their last save failed, so they come back with the inventory from before the items
+            saveFailed.remove(id);
+            escrow.oweUnsettled(id);
+        } else if (saveFailed.add(id)) {
+            scheduler.later(() -> retrySave(player), SAVE_RETRY_TICKS);
+        }
+    }
+
+    private void retrySave(Player player) {
+        UUID id = player.getUniqueId();
+        // a quit in between had its own save
+        if (Bukkit.getPlayer(id) == player && saveFailed.remove(id) && escrow.isUnsettled(id)) {
+            savePlayer(player);
+        }
+    }
+
+    /** Whether items a trade gave this player are not yet known to be saved with their inventory. */
+    public boolean isSaving(Player player) {
+        return escrow.isUnsettled(player.getUniqueId());
+    }
+
+    /**
+     * The player's inventory is being saved for the last time (a quit, or a profile change that can't
+     * wait), so an earlier save that failed gets its answer from that one.
+     */
+    public void leaving(Player player) {
+        if (escrow.isUnsettled(player.getUniqueId())) {
+            savePlayer(player);
+        }
+    }
+
+    /** The player's old profile is being saved with everything handed over so far, and closed. */
+    public void profileClosed(Player player) {
+        if (escrow.settle(player.getUniqueId(), escrow.mark())) {
+            scheduleWrite();
+        }
+    }
+
+    /** Hand a player what they are owed, as far as it fits. Returns how many items moved. */
+    public int deliver(Player player) {
+        int moved = escrow.deliver(player);
+        if (moved > 0) {
+            savePlayer(player);
+        }
+        return moved;
+    }
+
+    /**
+     * After every trade is cancelled at shutdown. The server and RoyalSkyblock save everyone while stopping, but
+     * nothing can wait for their answer, so handed-over items count as saved unless saving was already failing.
+     */
+    public void close() {
+        closed = true;
+        for (UUID player : escrow.unsettled()) {
+            if (saveFailed.contains(player)) {
+                escrow.oweUnsettled(player);
+            } else {
+                escrow.settle(player, escrow.mark());
+            }
         }
     }
 
     private void saveInventories(TradeSession session) {
-        saveWithProfile(Bukkit.getPlayer(session.a().playerId()));
-        saveWithProfile(Bukkit.getPlayer(session.b().playerId()));
+        savePlayer(Bukkit.getPlayer(session.a().playerId()));
+        savePlayer(Bukkit.getPlayer(session.b().playerId()));
     }
 
     private void forget(TradeSession session) {
@@ -299,10 +372,9 @@ public final class TradeManager {
         }
         for (UUID player : List.of(session.a().playerId(), session.b().playerId())) {
             byPlayer.remove(player);
-            // both were just saved with everything back or delivered
+            // both are saved right after this, with everything back or delivered
             savesDue.remove(player);
             staged.remove(player);
-            returned.remove(player);
         }
     }
 
@@ -360,8 +432,8 @@ public final class TradeManager {
         session.markCancelled();
         returnEscrow(session, session.a());
         returnEscrow(session, session.b());
-        saveInventories(session);   // before escrow is released, see persist()
-        forget(session);
+        forget(session);            // one write: out of the trade's record, on record as handed back
+        saveInventories(session);
     }
 
     private void returnEscrow(TradeSession session, TradeSession.Side side) {
@@ -377,11 +449,7 @@ public final class TradeManager {
             escrow.queue(side.playerId(), items);
             return;
         }
-        Map<Integer, ItemStack> leftover =
-                player.getInventory().addItem(items.toArray(new ItemStack[0]));
-        if (!leftover.isEmpty()) {
-            escrow.queue(side.playerId(), new ArrayList<>(leftover.values()));
-        }
+        escrow.queue(side.playerId(), escrow.handTo(player, items));
     }
 
     /**
@@ -408,6 +476,14 @@ public final class TradeManager {
         // an update or a config reload may be blocked now
         if (anyRefused(session.a().offered()) || anyRefused(session.b().offered())) {
             return Failure.REFUSED_ITEM;
+        }
+        TradeSettleEvent settle = new TradeSettleEvent(pa, pb);
+        Bukkit.getPluginManager().callEvent(settle);
+        if (session.state() != TradeSession.State.SETTLING) {
+            return Failure.NOT_SETTLING;             // a listener ended the trade
+        }
+        if (settle.isCancelled()) {
+            return Failure.STOPPED;
         }
         // EconGuard again since a player can be flagged mid-trade
         if (!econGuard.allow(pa) || !econGuard.allow(pb)) {
@@ -485,25 +561,28 @@ public final class TradeManager {
             give(pb, toB);
             toA = gaveToA;
             toB = gaveToB;
-            // before escrow is released, see persist()
-            saveInventory(pa);
-            saveInventory(pb);
-            // the release must be on disk before the receipt closes
+            // one write moves the items from the trade's record to their new owners', where they stay until
+            // each inventory is saved. It must be on disk before the receipt closes
+            escrow.handOver(pa.getUniqueId(), toA);
+            escrow.handOver(pb.getUniqueId(), toB);
             escrow.release(id);
             escrow.flush();
             unregister(session);
             payments.complete(attempt);
             session.markCompleted();
         } catch (RuntimeException | LinkageError e) {
-            return holdRecovery(session, attempt, e);
+            Failure held = holdRecovery(session, attempt, e);
+            leaving(pa);
+            leaving(pb);
+            return held;
         }
-
-        // RoyalSkyblock keeps inventories in its own profile store, which player.saveData() doesn't cover
-        skyblockSave.saveNow(pa.getUniqueId(), pb.getUniqueId());
+        savePlayer(pa);
+        savePlayer(pb);
 
         // Reporting is after the fact and must never affect the trade.
         log.record(id, pa, pb, toB, toA, coinsA, coinsB);
         econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
+        Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, coinsB));
         return Failure.NONE;
     }
 

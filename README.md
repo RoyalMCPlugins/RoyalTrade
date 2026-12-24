@@ -118,10 +118,20 @@ its text.
 When EconGuard's `enforcement.block-flagged-trades` is on, a flagged player cannot send, accept or
 complete a trade. The other player is only told they can't trade with that person right now.
 
-**RoyalSkyblock** (2026.41.2 or newer) is asked to save both players' profiles as soon as a trade
-completes. RoyalSkyblock keeps inventories in its own profile store, so without this a crash before its
-next autosave could hand one side's items back. Older versions without the save call log one warning
-and trades carry on as before.
+**RoyalSkyblock** keeps inventories in its own profile store, so RoyalTrade asks it to save a player as soon as
+trade items reach or leave them. Items that were handed over stay on record in `escrow.yml` until
+RoyalSkyblock confirms the save. A crash in between hands them over again instead of losing them.
+
+Profiles that may not trade, such as Ironman, are stopped when a request is sent, when it is accepted and
+again before the trade completes. Items owed from a cancelled trade wait until the player is on a profile that
+may trade. Changing profile ends an open trade first, so the offer returns to the profile it came from.
+
+An older RoyalSkyblock (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
+blocks the typed `/trade` command on Ironman profiles.
+
+**Other plugins** can listen to the events in `com.mystipixel.royaltrade.api`. `TradeRequestEvent`,
+`TradeAcceptEvent` and `TradeSettleEvent` can be cancelled; the plugin that cancels tells the player why.
+`TradeCompleteEvent` reports what changed hands.
 
 ---
 

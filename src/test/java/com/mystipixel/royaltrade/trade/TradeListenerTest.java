@@ -60,7 +60,7 @@ class TradeListenerTest {
         when(plugin.trades()).thenReturn(trades);
         when(plugin.gui()).thenReturn(mock(TradeGui.class));
         when(plugin.messages()).thenReturn(mock(MessageManager.class));
-        when(plugin.skyblockSave()).thenReturn(mock(com.mystipixel.royalcommon.hooks.SkyblockSave.class));
+        when(plugin.profiles()).thenReturn(mock(com.mystipixel.royaltrade.hooks.SkyblockProfiles.class));
         listener = new TradeListener(plugin);
         a = player("a"); b = player("b");
         session = new TradeSession(a, b, 1);
@@ -152,15 +152,15 @@ class TradeListenerTest {
         when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of());
         TradeListener.deliverOwed(plugin, a, true);
         verify(plugin.messages()).send(a, "claim-nothing");
-        verify(escrow, never()).deliver(any());
+        verify(trades, never()).deliver(any());
     }
     @Test void aClaimHandsOverWhatIsOwed() {
         Escrow escrow = mock(Escrow.class);
         when(plugin.escrow()).thenReturn(escrow);
         when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)), List.of());
-        when(escrow.deliver(a)).thenReturn(1);
+        when(trades.deliver(a)).thenReturn(1);
         TradeListener.deliverOwed(plugin, a, true);
-        verify(escrow).deliver(a);
+        verify(trades).deliver(a);
         verify(plugin.messages()).send(a, "returned-items");
         verify(plugin.messages(), never()).send(a, "returned-partial");
     }
@@ -200,28 +200,27 @@ class TradeListenerTest {
         Player rejoined = player("a");
         bukkit.when(() -> Bukkit.getPlayer(a.getUniqueId())).thenReturn(rejoined);
         firstJoin.run();
-        verify(escrow, never()).deliver(any());
+        verify(trades, never()).deliver(any());
     }
     @Test void quitInsideTheDelayLeavesTheItemsOwed() {
         Escrow escrow = mock(Escrow.class);
         Runnable task = joinDelivery(a, escrow);
         bukkit.when(() -> Bukkit.getPlayer(a.getUniqueId())).thenReturn(null);
         task.run();
-        verify(escrow, never()).deliver(any());
+        verify(trades, never()).deliver(any());
     }
     @Test void stillOnlineAfterTheDelayGetsTheItems() {
         Escrow escrow = mock(Escrow.class);
-        when(escrow.deliver(a)).thenReturn(1);
+        when(trades.deliver(a)).thenReturn(1);
         joinDelivery(a, escrow).run();
-        verify(escrow).deliver(a);
-        verify(plugin.skyblockSave()).saveNow(a.getUniqueId());
+        verify(trades).deliver(a);
     }
     @Test void aPlayerWhoJoinsDeadWaitsForTheirRespawn() {
         Escrow escrow = mock(Escrow.class);
         Runnable task = joinDelivery(a, escrow);
         when(a.isDead()).thenReturn(true);
         task.run();
-        verify(escrow, never()).deliver(any());
+        verify(trades, never()).deliver(any());
     }
     private Runnable respawnDelivery(Player respawned, Escrow escrow) {
         when(plugin.escrow()).thenReturn(escrow);
@@ -236,9 +235,9 @@ class TradeListenerTest {
     }
     @Test void anOfferOwedAfterADeathIsHandedBackOnRespawn() {
         Escrow escrow = mock(Escrow.class);
-        when(escrow.deliver(a)).thenReturn(1);
+        when(trades.deliver(a)).thenReturn(1);
         respawnDelivery(a, escrow).run();
-        verify(escrow).deliver(a);
+        verify(trades).deliver(a);
     }
     @Test void aRespawnWithNothingOwedSchedulesNothing() {
         Escrow escrow = mock(Escrow.class);
@@ -332,5 +331,29 @@ class TradeListenerTest {
         Inventory bottom = mock(Inventory.class);
         listener.onClick(bottomClick(stack(JOIN_KEY), false, bottom));
         verify(bottom).setItem(4, null);
+    }
+
+    @Test void aProfileThatMayNotTradeKeepsItsOwedItemsWaiting() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(plugin.profiles().claimBlocked(a)).thenReturn(true);
+        TradeListener.deliverOwed(plugin, a, false);         // the profile is still loading: say nothing yet
+        verify(plugin.messages(), never()).send(a, "claim-blocked");
+        when(plugin.profiles().profileLoaded(a)).thenReturn(true);
+        TradeListener.deliverOwed(plugin, a, false);
+        verify(plugin.messages()).send(a, "claim-blocked");
+        verify(trades, never()).deliver(any());
+    }
+    @Test void changingProfileEndsTheTradeAndWaitsForTheItemsToBeSaved() {
+        when(plugin.escrow()).thenReturn(mock(Escrow.class));
+        when(plugin.messages().raw("still-saving")).thenReturn("wait");
+        when(trades.isSaving(a)).thenReturn(true);
+        Assertions.assertEquals("wait", listener.leaveProfile(a, false));
+        verify(trades).cancel(session);
+        verify(trades).forgetRequests(a.getUniqueId());
+        verify(trades, never()).profileClosed(any());
+        Assertions.assertNull(listener.leaveProfile(a, true));
+        verify(trades).profileClosed(a);
     }
 }

@@ -111,6 +111,7 @@ public final class TradeListener implements Listener {
             }
             boolean hadConfirmation = anyConfirmed(session);
             if (session.addItem(side, clicked)) {
+                plugin.trades().offered(player, clicked);
                 event.getClickedInventory().setItem(event.getSlot(), null);
                 afterChange(session, player, hadConfirmation);
             }
@@ -222,16 +223,44 @@ public final class TradeListener implements Listener {
         if (session != null && !session.finished()) {
             cancel(session, event.getPlayer(), false);
         }
+        plugin.trades().leaving(event.getPlayer());
+    }
+
+    /**
+     * A player is about to change RoyalSkyblock profile. An open trade ends now, so the offer goes back to the
+     * profile it came from. Returns why the change must wait, or null.
+     */
+    public String leaveProfile(Player player, boolean forced) {
+        plugin.trades().forgetRequests(player.getUniqueId());
+        TradeSession session = plugin.trades().sessionOf(player);
+        if (session != null && !session.finished()) {
+            awaitingCoins.remove(player.getUniqueId());
+            cancel(session, player, true);
+        }
+        if (forced) {
+            plugin.trades().profileClosed(player);
+            return null;
+        }
+        return plugin.trades().isSaving(player) ? plugin.messages().raw("still-saving") : null;
+    }
+
+    /** A profile finished loading, on join or after a change: what the player is owed may be handed over now. */
+    public void enterProfile(Player player) {
+        // an older RoyalSkyblock only tells afterwards, so requests are dropped here too
+        plugin.trades().forgetRequests(player.getUniqueId());
+        if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
+        }
     }
 
     /** Hand back anything an unclean shutdown left owed to this player. */
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
-            return;
+        // with RoyalSkyblock the inventory is only there once the profile is loaded, see enterProfile
+        if (!plugin.profiles().announcesProfiles()) {
+            enterProfile(player);
         }
-        Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
     }
 
     /** Hand back what a player offered before dying; it was owed rather than lost with the death drops. */
@@ -254,22 +283,27 @@ public final class TradeListener implements Listener {
 
     /**
      * Give a player what they are owed from cancelled or interrupted trades, as far as it fits. Also
-     * {@code /trade claim}; {@code sayIfNone} answers a claim with nothing waiting.
+     * {@code /trade claim}, which {@code claimed} answers even when there is nothing to hand over.
      */
-    public static void deliverOwed(RoyalTradePlugin plugin, Player player, boolean sayIfNone) {
+    public static void deliverOwed(RoyalTradePlugin plugin, Player player, boolean claimed) {
         // a dead player's inventory is wiped or replaced on respawn; the respawn delivers instead
         if (player.isDead()) {
             return;
         }
         if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
-            if (sayIfNone) {
+            if (claimed) {
                 plugin.messages().send(player, "claim-nothing");
             }
             return;
         }
-        int delivered = plugin.escrow().deliver(player);
-        if (delivered > 0) {
-            plugin.skyblockSave().saveNow(player.getUniqueId());
+        if (plugin.profiles().claimBlocked(player)) {
+            // still loading: enterProfile comes when it is done
+            if (claimed || plugin.profiles().profileLoaded(player)) {
+                plugin.messages().send(player, "claim-blocked");
+            }
+            return;
+        }
+        if (plugin.trades().deliver(player) > 0) {
             plugin.messages().send(player, "returned-items");
         }
         if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
