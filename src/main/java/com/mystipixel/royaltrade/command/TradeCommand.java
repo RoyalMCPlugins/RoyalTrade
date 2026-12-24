@@ -24,6 +24,8 @@ import java.util.UUID;
  */
 public final class TradeCommand implements CommandExecutor, TabCompleter, Listener {
 
+    static final String TRADE_PERMISSION = "royaltrade.trade";
+
     private final RoyalTradePlugin plugin;
     private final Map<UUID, Long> lastRequest = new HashMap<>();
 
@@ -53,6 +55,10 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             com.mystipixel.royaltrade.trade.TradeListener.deliverOwed(plugin, player, true);
             return true;
         }
+        if (!player.hasPermission(TRADE_PERMISSION)) {
+            plugin.messages().send(player, "no-permission");
+            return true;
+        }
 
         // /trade toggle: a player named "toggle" becomes unreachable by name, as with "reload"
         if (args[0].equalsIgnoreCase("toggle")) {
@@ -68,6 +74,10 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
         }
         if (target.equals(player)) {
             plugin.messages().send(player, "cannot-trade-self");
+            return true;
+        }
+        if (!target.hasPermission(TRADE_PERMISSION)) {
+            plugin.messages().send(player, "they-cannot-trade", Map.of("player", target.getName()));
             return true;
         }
         if (plugin.trades().needsRecovery(player) || plugin.trades().needsRecovery(target)) {

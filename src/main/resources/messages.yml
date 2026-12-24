@@ -7,11 +7,13 @@ prefix: "&6Trade &8» &r"
 
 player-only: "&cOnly players can trade."
 usage: "&7Usage: &f/trade <player>"
+no-permission: "&cYou don't have permission to trade."
 no-such-player: "&cThat player is not online."
 cannot-trade-self: "&cYou cannot trade with yourself."
 already-trading: "&cYou are already in a trade."
 # {player} is the other player in every message that has it.
 they-are-trading: "&c{player} is already in a trade."
+they-cannot-trade: "&c{player} can't trade."
 too-far: "&c{player} is too far away."
 different-world: "&c{player} is in another world."
 # {hours} is min-playtime-hours from config.yml.

@@ -109,7 +109,7 @@ class MessageDefaultsTest {
                 + "inventory.", shipped.getString("returned-items"));
         assertEquals("&7Leave it blank to keep the current offer.", shipped.getString("coins-prompt"));
         assertEquals("&aDone", shipped.getString("input.confirm"));
-        assertEquals(49, shipped.getKeys(true).stream().filter(shipped::isString).count());
+        assertEquals(51, shipped.getKeys(true).stream().filter(shipped::isString).count());
     }
 
     @Test
