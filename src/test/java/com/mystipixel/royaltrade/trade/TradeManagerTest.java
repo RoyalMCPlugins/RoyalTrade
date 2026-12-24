@@ -113,6 +113,7 @@ class TradeManagerTest {
     }
     @Test void heldTradeDoesNotSaveSkyblockProfiles() {
         when(economy.deposit(b, 10)).thenReturn(false);
+        when(economy.withdraw(a, 20)).thenReturn(false);
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
         verify(skyblock, never()).saveNow(a.getUniqueId(), b.getUniqueId());
     }
@@ -127,12 +128,44 @@ class TradeManagerTest {
         verify(economy).deposit(a, 20);
         assertTrue(journal.pending().isEmpty());
     }
-    @Test void secondCreditFailureHoldsBothPlayersAcrossRestart() {
+    @Test void aRefusedFirstCreditRefundsBothDebitsAndLetsThemConfirmAgain() {
+        when(economy.deposit(a, 20)).thenReturn(false);
+        assertEquals(TradeManager.Failure.ECONOMY_ERROR, manager.commit(session));
+        verify(economy).deposit(a, 10); verify(economy).deposit(b, 20);
+        verify(economy, never()).withdraw(a, 20);
+        assertTrue(journal.pending().isEmpty());
+        assertFalse(manager.needsRecovery(a)); assertFalse(manager.needsRecovery(b));
+        assertEquals(TradeSession.State.SETTLING, session.state());
+        verify(escrow, never()).release(any());
+    }
+    @Test void aRefusedSecondCreditTakesBackTheFirstAndRefundsBothDebits() {
         when(economy.deposit(b, 10)).thenReturn(false);
+        assertEquals(TradeManager.Failure.ECONOMY_ERROR, manager.commit(session));
+        InOrder order = inOrder(economy);
+        order.verify(economy).deposit(b, 10);
+        order.verify(economy).withdraw(a, 20);
+        order.verify(economy).deposit(a, 10);
+        order.verify(economy).deposit(b, 20);
+        assertTrue(journal.pending().isEmpty());
+        assertFalse(manager.needsRecovery(b));
+        assertEquals(1, session.a().offered().size());
+        verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
+    }
+    @Test void aRefusedRefundAfterARefusedCreditStillHolds() {
+        when(economy.deposit(a, 20)).thenReturn(false);
+        when(economy.deposit(b, 20)).thenReturn(false);
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        assertEquals("REJECTED", journal.pending().values().iterator().next().getProperty("leg.refund-b.status"));
+        assertTrue(manager.needsRecovery(a));
+    }
+    @Test void aRefusedReversalHoldsBothPlayersAcrossRestart() {
+        when(economy.deposit(b, 10)).thenReturn(false);
+        when(economy.withdraw(a, 20)).thenReturn(false);
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
         var record = journal.pending().values().iterator().next();
         assertEquals("SUCCESS", record.getProperty("leg.credit-a.status"));
         assertEquals("REJECTED", record.getProperty("leg.credit-b.status"));
+        assertEquals("REJECTED", record.getProperty("leg.reverse-a.status"));
         journal.close();
         PaymentJournal reopened = new PaymentJournal(folder.resolve("payments"), java.util.logging.Logger.getLogger("test"));
         TradeManager restarted = new TradeManager(economy, escrow, log, guard, mock(SkyblockSaveHook.class),

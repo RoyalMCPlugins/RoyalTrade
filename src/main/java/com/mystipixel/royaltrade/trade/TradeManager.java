@@ -386,7 +386,8 @@ public final class TradeManager {
 
     /**
      * Move the goods in one block, no yielding. Debits and credits must all succeed before items are
-     * delivered; a partial or unknown outcome holds escrow for operators.
+     * delivered. A refused leg is reversed; a refused reversal or an unknown outcome holds escrow for
+     * operators.
      */
     public Failure commit(TradeSession session) {
         if (session.state() != TradeSession.State.SETTLING || !ids.containsKey(session)) {
@@ -461,10 +462,17 @@ public final class TradeManager {
                 session.resumeAfterRejectedPayment();
                 return Failure.ECONOMY_ERROR;
             }
+            // a refused deposit (an account at the economy's balance cap, say) is unwound like a refused
+            // second debit: every leg that went through is reversed, and only a reversal that is itself
+            // refused, or a provider that throws, holds the trade
             if (!payments.attempt(attempt, "credit-a", pa.getUniqueId(), coinsB, true,
-                    () -> economy.deposit(pa, coinsB))) return holdRecovery(session, attempt, null);
+                    () -> economy.deposit(pa, coinsB))) {
+                return unwind(session, attempt, pa, pb, coinsA, coinsB, false);
+            }
             if (!payments.attempt(attempt, "credit-b", pb.getUniqueId(), coinsA, true,
-                    () -> economy.deposit(pb, coinsA))) return holdRecovery(session, attempt, null);
+                    () -> economy.deposit(pb, coinsA))) {
+                return unwind(session, attempt, pa, pb, coinsA, coinsB, true);
+            }
 
             payments.delivering(attempt);
             toA = session.drainItems(session.b());
@@ -497,6 +505,27 @@ public final class TradeManager {
         log.record(id, pa, pb, toB, toA, coinsA, coinsB);
         econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
         return Failure.NONE;
+    }
+
+    // both debits went through and a credit was refused; creditedA says whether A was already paid.
+    // Each reversal is its own journaled leg, so a crash mid-way is held like any unknown outcome
+    private Failure unwind(TradeSession session, UUID attempt, Player pa, Player pb,
+                           double coinsA, double coinsB, boolean creditedA) {
+        if (creditedA && !payments.attempt(attempt, "reverse-a", pa.getUniqueId(), coinsB, false,
+                () -> economy.withdraw(pa, coinsB))) {
+            return holdRecovery(session, attempt, null);
+        }
+        if (!payments.attempt(attempt, "refund-a", pa.getUniqueId(), coinsA, true,
+                () -> economy.deposit(pa, coinsA))) {
+            return holdRecovery(session, attempt, null);
+        }
+        if (!payments.attempt(attempt, "refund-b", pb.getUniqueId(), coinsB, true,
+                () -> economy.deposit(pb, coinsB))) {
+            return holdRecovery(session, attempt, null);
+        }
+        payments.complete(attempt);
+        session.resumeAfterRejectedPayment();
+        return Failure.ECONOMY_ERROR;
     }
 
     private boolean anyRefused(List<ItemStack> offered) {
