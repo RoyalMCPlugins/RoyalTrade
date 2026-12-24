@@ -35,7 +35,8 @@ class MessageDefaultsTest {
     // keys chosen in code and passed through a variable to send()
     private static final List<String> INDIRECT_KEYS = List.of("toggle-on", "toggle-off", "too-new",
             "they-are-too-new", "not-enough-money", "full-inventory", "economy-error", "other-left",
-            "trade-restricted", "cancelled");
+            "trade-restricted", "cancelled", "hold-taken", "hold-paid", "resolve-confirm-return",
+            "resolve-confirm-deliver", "resolve-confirm-discard");
 
     @Test
     void everyKeyReadInCodeShips() throws IOException {
@@ -109,7 +110,7 @@ class MessageDefaultsTest {
                 + "do not repeat the trade.", shipped.getString("payment-recovery"));
         assertEquals("&7Leave it blank to keep the current offer.", shipped.getString("coins-prompt"));
         assertEquals("&aDone", shipped.getString("input.confirm"));
-        assertEquals(65, shipped.getKeys(true).stream().filter(shipped::isString).count());
+        assertEquals(100, shipped.getKeys(true).stream().filter(shipped::isString).count());
     }
 
     @Test

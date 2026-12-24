@@ -7,6 +7,7 @@ import com.mystipixel.royaltrade.data.PaymentJournal;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.logging.Logger;
+import com.mystipixel.royaltrade.data.TradeHistory;
 import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
@@ -17,11 +18,14 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.function.DoubleSupplier;
 
@@ -69,6 +73,7 @@ public final class TradeManager {
     // whether a stack may not be traded; re-asked at settlement so a reload or update applies to offers
     private java.util.function.Predicate<ItemStack> refused = stack -> false;
     private DoubleSupplier taxPercent = () -> 0.0;
+    private TradeHistory history;
 
     private final Map<UUID, TradeSession> byPlayer = new HashMap<>();
     private final Map<UUID, TradeSession> byId = new HashMap<>();
@@ -91,10 +96,7 @@ public final class TradeManager {
         this.scheduler = scheduler;
         this.payments = payments;
         this.logger = logger;
-        for (var record : payments.pending().values()) {
-            recoveryPlayers.add(UUID.fromString(record.getProperty("owner")));
-            recoveryPlayers.add(UUID.fromString(record.getProperty("other")));
-        }
+        holdPlayers();
         this.economy = economy;
         this.escrow = escrow;
         this.log = log;
@@ -105,6 +107,11 @@ public final class TradeManager {
     /** What {@link #commit} re-checks every offered stack against before anything moves. */
     public void refuseItems(java.util.function.Predicate<ItemStack> refused) {
         this.refused = refused == null ? stack -> false : refused;
+    }
+
+    /** Where completed trades are kept with their items; null for nowhere. */
+    public void history(TradeHistory history) {
+        this.history = history;
     }
 
     /** The coin tax for trades opened from now on. */
@@ -656,9 +663,53 @@ public final class TradeManager {
 
         // Reporting is after the fact and must never affect the trade.
         log.record(id, pa, pb, toB, toA, coinsA, coinsB);
+        if (history != null) {
+            history.record(id, pa, pb, toB, toA, coinsA, coinsB);
+        }
         econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
         Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, paidToA));
         return Failure.NONE;
+    }
+
+    /** The trades held for staff, by receipt. */
+    public Map<UUID, Properties> holds() {
+        return payments.pending();
+    }
+
+    /** The trade a held receipt belongs to. */
+    public static UUID sessionOf(Properties receipt) {
+        return UUID.fromString(receipt.getProperty("reason").substring("trade:".length()));
+    }
+
+    /**
+     * Staff worked out what happened to a held trade. Its items become owed as they say, the receipt is
+     * closed with their note, and both players may trade again. No money moves. Items go first: if the receipt
+     * can't be closed the hold stays, and trying again moves no item twice.
+     */
+    public void resolve(UUID receiptId, Escrow.Held how, String by, String note) {
+        Properties receipt = Objects.requireNonNull(payments.pending().get(receiptId), "No such hold");
+        UUID id = sessionOf(receipt);
+        UUID a = UUID.fromString(receipt.getProperty("owner"));
+        UUID b = UUID.fromString(receipt.getProperty("other"));
+        escrow.settleHeld(id, a, b, how);
+        payments.resolve(receiptId, Map.of("by", by, "items", how.name(), "note", note,
+                "at", Instant.now().toString()));
+        TradeSession session = byId.get(id);
+        if (session != null) {
+            session.markCancelled();
+            unregister(session);
+        }
+        recoveryPlayers.clear();
+        holdPlayers();
+        logger.info("Held trade " + id + " resolved by " + by + " (" + how + "): " + note);
+        log.resolved(id, by, how.name(), note);
+    }
+
+    private void holdPlayers() {
+        for (Properties record : payments.pending().values()) {
+            recoveryPlayers.add(UUID.fromString(record.getProperty("owner")));
+            recoveryPlayers.add(UUID.fromString(record.getProperty("other")));
+        }
     }
 
     // both debits went through and a credit was refused; creditedA is what A was already paid.

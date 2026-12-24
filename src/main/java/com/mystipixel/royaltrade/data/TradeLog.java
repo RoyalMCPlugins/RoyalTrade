@@ -14,12 +14,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 
 /**
@@ -32,11 +35,12 @@ public final class TradeLog {
 
     private final BackgroundWriter<String> writer;
 
-    public TradeLog(File dataFolder, Logger logger) {
-        File file = new File(dataFolder, "trades.log");
+    /** {@code monthly} puts each month in a file of its own, such as {@code trades-2026-12.log}. */
+    public TradeLog(File dataFolder, BooleanSupplier monthly, Logger logger) {
         // lines queued while a write runs are appended together
         this.writer = new BackgroundWriter<>("trades.log", "RoyalTrade-log-writer",
-                lines -> Files.writeString(file.toPath(), lines, StandardCharsets.UTF_8,
+                lines -> Files.writeString(new File(dataFolder, monthly.getAsBoolean()
+                                ? "trades-" + YearMonth.now(ZoneOffset.UTC) + ".log" : "trades.log").toPath(), lines, StandardCharsets.UTF_8,
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND),
                 (queued, newer) -> queued + newer, logger);
     }
@@ -54,6 +58,12 @@ public final class TradeLog {
                 a.getName(), a.getUniqueId(), describe(aGave), aCoins,
                 b.getName(), b.getUniqueId(), describe(bGave), bCoins);
         writer.submit(line);
+    }
+
+    /** Staff ended a held trade by hand. */
+    public void resolved(UUID sessionId, String by, String how, String note) {
+        writer.submit(String.format(Locale.ROOT, "%s id=%s resolved by %s: %s. %s%n",
+                Instant.now(), sessionId, by, how, note));
     }
 
     /**

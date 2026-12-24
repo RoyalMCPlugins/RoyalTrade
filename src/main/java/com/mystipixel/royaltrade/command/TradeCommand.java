@@ -38,10 +38,12 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
     static final String TRADE_PERMISSION = "royaltrade.trade";
 
     private final RoyalTradePlugin plugin;
+    private final StaffCommand staff;
     private final Map<UUID, Long> lastRequest = new HashMap<>();
 
     public TradeCommand(RoyalTradePlugin plugin) {
         this.plugin = plugin;
+        this.staff = new StaffCommand(plugin);
     }
 
     @Override
@@ -51,6 +53,9 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             if (plugin.reload(sender)) {
                 plugin.messages().send(sender, "reloaded");
             }
+            return true;
+        }
+        if (staff.run(sender, args)) {
             return true;
         }
         if (!(sender instanceof Player player)) {
@@ -255,7 +260,7 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command,
                                       String alias, String[] args) {
-        List<String> out = new ArrayList<>();
+        List<String> out = new ArrayList<>(staff.complete(sender, args));
         boolean second = args.length == 2 && (args[0].equalsIgnoreCase("with") || args[0].equalsIgnoreCase("deny"));
         if ((args.length == 1 || second) && sender instanceof Player player) {
             String prefix = args[args.length - 1].toLowerCase();

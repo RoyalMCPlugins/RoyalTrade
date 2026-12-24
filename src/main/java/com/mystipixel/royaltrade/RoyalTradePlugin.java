@@ -3,11 +3,17 @@ package com.mystipixel.royaltrade;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
+import com.mystipixel.royalcommon.storage.Database;
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
+import com.mystipixel.royalcommon.storage.DbExecutor;
+import com.mystipixel.royalcommon.storage.MainThread;
 import com.mystipixel.royalcommon.util.Startup;
 import com.mystipixel.royaltrade.command.TradeCommand;
 import com.mystipixel.royaltrade.config.TradeRules;
 import com.mystipixel.royaltrade.data.Escrow;
+import com.mystipixel.royaltrade.data.TradeHistory;
 import com.mystipixel.royaltrade.data.TradeLog;
+import com.mystipixel.royaltrade.gui.HistoryView;
 import com.mystipixel.royaltrade.gui.TextInput;
 import com.mystipixel.royaltrade.gui.TradeGui;
 import com.mystipixel.royaltrade.gui.TradeMenu;
@@ -15,6 +21,7 @@ import com.mystipixel.royaltrade.hooks.BazaarPrices;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
 import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
+import com.mystipixel.royaltrade.hooks.TradePlaceholders;
 import com.mystipixel.royaltrade.message.MessageManager;
 import com.mystipixel.royaltrade.trade.TradeListener;
 import com.mystipixel.royaltrade.trade.TradeManager;
@@ -26,6 +33,10 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
+
+import java.io.IOException;
+import java.sql.SQLException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Player-to-player trading. See {@link TradeSession} for the rules and {@link TradeManager#commit}
@@ -61,6 +72,10 @@ public final class RoyalTradePlugin extends JavaPlugin {
     private boolean sameWorldOnly;
     private double minPlaytimeHours;
     private TradeRules rules;
+    // read by the log's writer thread
+    private volatile boolean monthlyLog;
+    private TradeHistory history;
+    private HistoryView historyView;
 
     @Override
     public void onEnable() {
@@ -85,7 +100,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
                 getServer().getScheduler().runTask(this, task);
             }
         });
-        log = new TradeLog(getDataFolder(), getLogger());
+        log = new TradeLog(getDataFolder(), () -> monthlyLog, getLogger());
         toggles = new com.mystipixel.royaltrade.data.TradeToggles(getDataFolder(), getLogger());
 
         int recovered;
@@ -121,6 +136,11 @@ public final class RoyalTradePlugin extends JavaPlugin {
                 != com.mystipixel.royaltrade.config.BlockedItems.Match.NONE);
         gui = new TradeGui(economy, this::settleMillis, this::confirmDelayMillis,
                 TradeMenu.load(menuFile, getLogger()), this::rules, messages, new BazaarPrices(getLogger()));
+        historyView = new HistoryView(messages, getLogger());
+        getServer().getPluginManager().registerEvents(historyView, this);
+        history = openHistory();
+        trades.history(history);
+        deleteOldRecords();
         trades.taxPercent(() -> rules.taxPercent());
         textInput = new TextInput(this, messages);
 
@@ -145,6 +165,9 @@ public final class RoyalTradePlugin extends JavaPlugin {
         });
         getServer().getPluginManager().registerEvents(profiles, this);
         profiles.connect();
+        if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
+            new TradePlaceholders(this).register();
+        }
         getServer().getPluginManager().registerEvents(textInput, this);
 
         // once a second is enough: the settle window is measured in seconds
@@ -155,6 +178,47 @@ public final class RoyalTradePlugin extends JavaPlugin {
         }
         setupMetrics();
         getLogger().info("RoyalTrade enabled.");
+    }
+
+    // staff can do without the history, so a database that won't open must not stop trading
+    private TradeHistory openHistory() {
+        if (!getConfig().getBoolean("history.enabled")) {
+            return null;
+        }
+        try {
+            Database database = Database.open(DatabaseSettings.from(getConfig().getConfigurationSection("history.storage"))
+                    .poolName("RoyalTrade").sqliteFile("history.db").mysqlDatabase("royaltrade").build(),
+                    getDataFolder(), getLogger());
+            return new TradeHistory(database, new DbExecutor("RoyalTrade", MainThread.bukkit(this), getLogger()), getLogger());
+        } catch (SQLException | RuntimeException e) {
+            getLogger().log(java.util.logging.Level.SEVERE,
+                    "Trade history is off until the next start; trades are still written to trades.log", e);
+            return null;
+        }
+    }
+
+    private void deleteOldRecords() {
+        long historyDays = getConfig().getLong("history.keep-days");
+        if (history != null && historyDays > 0) {
+            history.deleteBefore(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(historyDays));
+        }
+        long receiptDays = getConfig().getLong("receipts-keep-days");
+        if (receiptDays > 0) {
+            getServer().getScheduler().runTaskAsynchronously(this, () -> {
+                try {
+                    payments.deleteReceiptsBefore(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(receiptDays));
+                } catch (IOException | RuntimeException e) {
+                    getLogger().log(java.util.logging.Level.WARNING, "Could not delete old payment receipts", e);
+                }
+            });
+        }
+    }
+
+    /** Runs a task on the main thread, unless the plugin is disabled by then. */
+    public void onMainThread(Runnable task) {
+        if (isEnabled()) {
+            getServer().getScheduler().runTask(this, task);
+        }
     }
 
     // owners opt out globally in plugins/bStats/config.yml
@@ -187,6 +251,9 @@ public final class RoyalTradePlugin extends JavaPlugin {
             // cancel open trades so escrow is returned or queued, not left only in memory
             trades.cancel(session);
         }
+        if (historyView != null) {
+            historyView.closeAll();
+        }
         if (trades != null) {
             trades.close();
         }
@@ -198,6 +265,9 @@ public final class RoyalTradePlugin extends JavaPlugin {
         }
         if (log != null) {
             log.close();
+        }
+        if (history != null) {
+            history.close();
         }
         if (toggles != null) {
             toggles.close();
@@ -219,6 +289,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         maxDistance = getConfig().getDouble("max-distance", -1.0);
         sameWorldOnly = getConfig().getBoolean("same-world-only", true);
         rules = TradeRules.from(getConfig());
+        monthlyLog = getConfig().getBoolean("monthly-trade-log");
         minPlaytimeHours = getConfig().getDouble("min-playtime-hours", 0.0);
     }
 
@@ -363,6 +434,15 @@ public final class RoyalTradePlugin extends JavaPlugin {
             gui.forget(b);
             b.closeInventory();
         }
+    }
+
+    /** Null while the trade history is off. */
+    public TradeHistory history() {
+        return history;
+    }
+
+    public HistoryView historyView() {
+        return historyView;
     }
 
     public MessageManager messages() {
