@@ -103,7 +103,7 @@ and you are told which one it is.
 /trade claim        Take items from a cancelled trade that did not fit at the time
 /trade log <player> [page]   A player's past trades, with trade history on           (royaltrade.log)
 /trade view <id>    Open a past trade; admins can click an item for a copy           (royaltrade.log)
-/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed (royaltrade.admin)
+/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed | release <player> (royaltrade.admin)
 /trade reload       Reload config and messages                                       (royaltrade.admin)
 ```
 
@@ -136,14 +136,19 @@ When EconGuard's `enforcement.block-flagged-trades` is on, a flagged player cann
 complete a trade. The other player is only told they can't trade with that person right now.
 
 **RoyalSkyblock** keeps inventories in its own profile store, so RoyalTrade asks it to save a player as soon as
-trade items reach or leave them. Items that were handed over stay on record in `escrow.yml` until
-RoyalSkyblock confirms the save. A crash in between hands them over again instead of losing them.
+trade items reach or leave them. A trade completes once the offered items are known to be saved out of both
+inventories; if that takes longer than ten seconds it goes back to the players. Items that were handed over stay on
+record in `escrow.yml` until RoyalSkyblock confirms the save. The profile is saved with a note of the hand-overs it
+has, so after a crash RoyalTrade knows what is still owed. Without RoyalSkyblock the note is in the player's own file.
+
+Owed items belong to the profile that made the trade and wait until the player is on it. If a profile is gone, or
+staff want to make an exception, `/trade admin release <player>` lets the player collect them on any profile that may
+trade.
 
 Profiles that may not trade, such as Ironman, are stopped when a request is sent, when it is accepted and
-again before the trade completes. Items owed from a cancelled trade wait until the player is on a profile that
-may trade. Changing profile ends an open trade first, so the offer returns to the profile it came from.
+again before the trade completes. Changing profile ends an open trade first, so the offer returns to the profile it came from.
 
-An older RoyalSkyblock (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
+RoyalSkyblock 2026.52.1 can't store the note yet; update both together. An older one (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
 blocks the typed `/trade` command on Ironman profiles.
 
 **PlaceholderAPI** gets `%royaltrade_in_trade%`, `%royaltrade_partner%`, `%royaltrade_requests_blocked%` and

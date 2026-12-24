@@ -3,7 +3,9 @@ package com.mystipixel.royaltrade.hooks;
 import com.mystipixel.royaltrade.api.TradeAcceptEvent;
 import com.mystipixel.royaltrade.api.TradeRequestEvent;
 import com.mystipixel.royaltrade.api.TradeSettleEvent;
+import com.mystipixel.royaltrade.data.SavedNotes;
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.Event;
@@ -12,19 +14,26 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.event.server.PluginEnableEvent;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 import java.util.logging.Level;
 
 /**
  * RoyalSkyblock's profiles: keeps gamemodes that block trading (Ironman) out of every step of a trade, and
- * ends a trade before a player changes profile. By reflection, so there is no build-time dependency.
+ * ends a trade before a player changes profile. Also where {@link SavedNotes} are kept: with the profile, or in the
+ * player's own file on a server without RoyalSkyblock. By reflection, so there is no build-time dependency.
  * Does nothing without RoyalSkyblock, and only what the installed version supports with an older one.
  */
-public final class SkyblockProfiles implements Listener {
+public final class SkyblockProfiles implements Listener, SavedNotes {
 
     private static final String PLUGIN = "RoyalSkyblock";
     private static final String API = "com.mystipixel.royalskyblock.api.";
@@ -46,18 +55,21 @@ public final class SkyblockProfiles implements Listener {
     }
 
     private final Plugin plugin;
-    private final Handler handler;
-    private Method featureBlocked;
-    private Method activeProfile;
+    private Handler handler;
+    private volatile Method featureBlocked;
+    private volatile Method activeProfile;
+    private Method readNote;
+    private Method writeNote;
+    private Method profilesOf;
     private boolean announcesProfiles;
 
-    public SkyblockProfiles(Plugin plugin, Handler handler) {
+    public SkyblockProfiles(Plugin plugin) {
         this.plugin = plugin;
-        this.handler = handler;
     }
 
     /** Hooks into RoyalSkyblock if it is enabled now; {@link #onEnable} catches one that comes later. */
-    public void connect() {
+    public void connect(Handler handler) {
+        this.handler = handler;
         Plugin skyblock = plugin.getServer().getPluginManager().getPlugin(PLUGIN);
         if (skyblock != null && skyblock.isEnabled()) {
             connect(skyblock.getClass().getClassLoader());
@@ -77,9 +89,15 @@ public final class SkyblockProfiles implements Listener {
             }
             featureBlocked = api.getMethod("featureBlocked", UUID.class, String.class);
             activeProfile = api.getMethod("activeProfileId", UUID.class);
+            profilesOf = api.getMethod("profilesOf", UUID.class);
+            readNote = api.getMethod("profileNote", UUID.class, String.class);
+            writeNote = api.getMethod("setProfileNote", UUID.class, String.class, String.class);
         } catch (ClassNotFoundException | NoSuchMethodException older) {
-            plugin.getLogger().info("This RoyalSkyblock can't check trades itself; it only blocks the typed"
-                    + " /trade command on profiles that may not trade.");
+            plugin.getLogger().info(featureBlocked == null
+                    ? "This RoyalSkyblock can't check trades itself; it only blocks the typed"
+                    + " /trade command on profiles that may not trade."
+                    : "This RoyalSkyblock can't keep a trade's record with the profile. Update it for exact"
+                    + " recovery after a crash.");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             plugin.getLogger().log(Level.WARNING, "Could not hook into RoyalSkyblock's profile rules", e);
         }
@@ -99,7 +117,85 @@ public final class SkyblockProfiles implements Listener {
     private void disconnect() {
         featureBlocked = null;
         activeProfile = null;
+        profilesOf = null;
+        readNote = null;
+        writeNote = null;
         announcesProfiles = false;
+    }
+
+    private static boolean installed() {
+        return Bukkit.getPluginManager().getPlugin(PLUGIN) != null;
+    }
+
+    @Override
+    public UUID profile(UUID player) {
+        Method method = activeProfile;
+        return method != null && ask(method, player) instanceof UUID id ? id : null;
+    }
+
+    @Override
+    public boolean hasProfiles() {
+        // one that is too old to say which profile someone is on counts as none, or nothing could be collected
+        return activeProfile != null || isDown();
+    }
+
+    @Override
+    public String read(UUID player, String key) {
+        if (readNote != null) {
+            return ask(readNote, player, key) instanceof String note ? note : null;
+        }
+        // with RoyalSkyblock the inventory doesn't come from the player's own file
+        PersistentDataContainer own = installed() ? null : own(player);
+        return own == null ? null : own.getOrDefault(ownKey(key), PersistentDataType.STRING, "");
+    }
+
+    @Override
+    public boolean write(UUID player, String key, String note) {
+        if (writeNote != null) {
+            return Boolean.TRUE.equals(ask(writeNote, player, key, note));
+        }
+        PersistentDataContainer own = installed() ? null : own(player);
+        if (own == null) {
+            return false;
+        }
+        if (note.isEmpty()) {
+            own.remove(ownKey(key));
+        } else {
+            own.set(ownKey(key), PersistentDataType.STRING, note);
+        }
+        return true;
+    }
+
+    private static PersistentDataContainer own(UUID player) {
+        Player online = Bukkit.getPlayer(player);
+        return online == null ? null : online.getPersistentDataContainer();
+    }
+
+    // "royaltrade:<store>" is a namespaced key already
+    private static NamespacedKey ownKey(String key) {
+        return Objects.requireNonNull(NamespacedKey.fromString(key));
+    }
+
+    /** The names of the player's profiles by id, on any thread; empty if RoyalSkyblock can't say. */
+    public CompletableFuture<Map<UUID, String>> names(UUID player) {
+        if (profilesOf == null || !(ask(profilesOf, player) instanceof CompletableFuture<?> answer)) {
+            return CompletableFuture.completedFuture(Map.of());
+        }
+        return answer.thenApply(list -> ((List<?>) list).stream()
+                        .collect(Collectors.toMap(profile -> (UUID) get(profile, "id"),
+                                profile -> String.valueOf(get(profile, "name")), (first, second) -> first)))
+                .exceptionally(error -> {
+                    plugin.getLogger().log(Level.WARNING, "Could not read a player's profiles", error);
+                    return Map.of();
+                });
+    }
+
+    private static Object get(Object record, String name) {
+        try {
+            return record.getClass().getMethod(name).invoke(record);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** Whether {@link Handler#entered} also runs on join, once the profile's inventory is there. */

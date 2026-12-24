@@ -1,27 +1,21 @@
 package com.mystipixel.royaltrade.data;
-import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;
 import java.util.*;
 import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
 
 class EscrowRecoveryTest {
     @TempDir Path root;
-    Escrow opened;
-    @AfterEach void close() { if (opened != null) opened.close(); }     // a late write would race the folder's deletion
     @Test void startupLeavesPaymentHeldSessionInEscrowButSweepsOrdinarySession() throws Exception {
         UUID held = UUID.randomUUID(), ordinary = UUID.randomUUID(), owner = UUID.randomUUID();
         Path folder = Files.createDirectory(root.resolve("data"));
         Path file = folder.resolve("escrow.yml");
         Files.writeString(file, "escrow:\n  " + held + ":\n    " + owner + ": []\n  "
                 + ordinary + ":\n    " + owner + ": []\n");
-        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run);
+        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE);
         assertEquals(0, store.load(Set.of(held)));
         String saved = Files.readString(file);
         assertTrue(saved.contains(held.toString()));
@@ -30,11 +24,11 @@ class EscrowRecoveryTest {
     @Test void corruptedEscrowCannotSilentlyLoadAsEmpty() throws Exception {
         Path folder = Files.createDirectory(root.resolve("data"));
         Files.writeString(folder.resolve("escrow.yml"), "escrow: [unterminated\n");
-        assertThrows(IllegalStateException.class, () -> new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run).load(Set.of()));
+        assertThrows(IllegalStateException.class, () -> new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE).load(Set.of()));
     }
     @Test void persistenceFailurePropagatesInsteadOfReleasingAnUnwrittenEscrow() throws Exception {
         Path folder = Files.createDirectory(root.resolve("data"));
-        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run);
+        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE);
         store.load(Set.of());
         Files.move(folder, root.resolve("saved")); Files.createFile(folder);
         store.release(UUID.randomUUID());
@@ -44,7 +38,7 @@ class EscrowRecoveryTest {
         Path folder = Files.createDirectory(root.resolve("data"));
         UUID session = UUID.randomUUID();
         Files.writeString(folder.resolve("escrow.yml"), "escrow:\n  " + session + ":\n    " + UUID.randomUUID() + ": []\n");
-        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run);
+        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE);
         store.load(Set.of(session));
         store.release(session);
         store.close();
@@ -54,7 +48,7 @@ class EscrowRecoveryTest {
         Path folder = Files.createDirectory(root.resolve("data"));
         String corrupt = "escrow: [unterminated\n";
         Files.writeString(folder.resolve("escrow.yml"), corrupt);
-        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run);
+        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE);
         assertThrows(IllegalStateException.class, () -> store.load(Set.of()));
         store.close();
         assertEquals(corrupt, Files.readString(folder.resolve("escrow.yml")));
@@ -62,7 +56,7 @@ class EscrowRecoveryTest {
     @Test void afterAWriteLandsTheCallbackGoesThroughTheMainThreadExecutor() throws Exception {
         Path folder = Files.createDirectory(root.resolve("data"));
         List<Runnable> mainThread = Collections.synchronizedList(new ArrayList<>());
-        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), mainThread::add);
+        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), mainThread::add, SavedNotes.NONE);
         store.load(Set.of());
         long seq = store.hold(UUID.randomUUID(), Map.of());
         boolean[] ran = {false};
@@ -78,7 +72,7 @@ class EscrowRecoveryTest {
     }
     @Test void stagedChangesWaitForTheNextWrite() throws Exception {
         Path folder = Files.createDirectory(root.resolve("data"));
-        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run);
+        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE);
         store.load(Set.of());
         store.stage(UUID.randomUUID(), Map.of(UUID.randomUUID(), List.of()));
         assertFalse(store.isDurable());
@@ -89,74 +83,103 @@ class EscrowRecoveryTest {
         store.close();
     }
 
-    private static ItemStack stack(int amount) {
-        ItemStack stack = mock(ItemStack.class);
-        int[] now = {amount};
-        when(stack.getAmount()).thenAnswer(call -> now[0]);
-        doAnswer(call -> { now[0] = call.getArgument(0); return null; }).when(stack).setAmount(anyInt());
-        when(stack.isSimilar(any())).thenReturn(true);
-        when(stack.clone()).thenAnswer(call -> stack(now[0]));
-        return stack;
+    // version 1 kept lists of plain items, without ids or profiles
+    @Test void aFileFromBeforeProfilesKeepsEveryItemAndABackup() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("data"));
+        UUID held = UUID.randomUUID(), open = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID();
+        String old = "escrow:\n  " + held + ":\n    " + a + ": [gem*1]\n  " + open + ":\n    " + b + ": [sword*1]\n"
+                + "pending:\n  " + a + ": [log*3]\nhanded-over:\n  " + a + ": [coal*2]\n";
+        Files.writeString(folder.resolve("escrow.yml"), old);
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(folder, SavedNotes.NONE, disk);
+        assertEquals(2, store.load(Set.of(held)));
+        assertEquals(old, Files.readString(folder.resolve("escrow-v1-backup.yml")));
+        for (int start = 0; start < 2; start++) {
+            assertEquals(Set.of("coal", "log"), names(store.pendingFor(a)));
+            assertEquals(Set.of("sword"), names(store.pendingFor(b)));
+            assertEquals(Set.of("gem"), names(store.held(held).get(a)));
+            assertFalse(store.awaitsSave(held));
+            Files.writeString(folder.resolve("escrow.yml"), disk.snapshots.getLast());
+            store = FakeItems.escrow(folder, SavedNotes.NONE, disk);       // and the new format reads back the same
+            assertEquals(0, store.load(Set.of(held)));
+        }
     }
-    private Escrow open() throws Exception {
-        var store = new Escrow(Files.createDirectory(root.resolve("data")).toFile(), Logger.getLogger("test"), Runnable::run);
-        store.load(Set.of());
-        opened = store;
-        return store;
-    }
-    @Test void itemsHandedOverStayOnRecordUntilTheSaveThatHoldsThem() throws Exception {
-        Escrow store = open();
-        UUID owner = UUID.randomUUID();
-        store.handOver(owner, List.of(stack(3)));
-        long mark = store.mark();
-        store.handOver(owner, List.of(stack(5)));            // after the save was asked for
-        assertTrue(store.settle(owner, 0, mark));
-        assertTrue(store.isUnsettled(owner));
-        assertFalse(store.settle(owner, 0, mark));
-        store.oweUnsettled(owner, 0, store.mark());
-        assertEquals(List.of(5), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
-        assertFalse(store.isUnsettled(owner));
-    }
-    @Test void offeringAnItemAgainDropsItsHandedOverRecord() throws Exception {
-        Escrow store = open();
-        UUID owner = UUID.randomUUID();
-        store.handOver(owner, List.of(stack(3)));
-        store.handOver(owner, List.of(stack(5)));
-        store.takenBack(owner, stack(4));
-        store.oweUnsettled(owner, 0, store.mark());
-        assertEquals(List.of(4), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
-        store.takenBack(owner, stack(1));                    // nothing on record: nothing to drop
-        assertFalse(store.isUnsettled(owner));
-    }
-    @Test void onlyWhatFitsIsHandedOver() throws Exception {
-        Escrow store = open();
-        Player player = mock(Player.class);
-        UUID owner = UUID.randomUUID();
-        when(player.getUniqueId()).thenReturn(owner);
-        var inventory = mock(org.bukkit.inventory.PlayerInventory.class);
-        when(player.getInventory()).thenReturn(inventory);
-        var leftover = new HashMap<>(Map.of(1, stack(2)));
-        when(inventory.addItem(any(ItemStack[].class))).thenReturn(leftover);
-        store.queue(owner, List.of(stack(3), stack(5)));
-        assertEquals(6, store.deliver(player));
-        assertEquals(List.of(2), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
-        store.oweUnsettled(owner, 0, store.mark());
-        assertEquals(List.of(2, 3, 3), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
+    @Test void aFileFromANewerVersionIsLeftAlone() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("data"));
+        Files.writeString(folder.resolve("escrow.yml"), "version: 3\n");
+        var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE);
+        assertThrows(IllegalStateException.class, () -> store.load(Set.of()));
+        store.close();
+        assertEquals("version: 3\n", Files.readString(folder.resolve("escrow.yml")));
     }
 
-    @Test void whatThePlayerNoLongerCarriesIsNotOwedAgain() throws Exception {
-        Escrow store = open();
+    private static Set<String> names(List<ItemStack> items) {
+        return items.stream().map(ItemStack::toString).collect(java.util.stream.Collectors.toSet());
+    }
+    private static List<Integer> amounts(List<ItemStack> items) {
+        return items.stream().map(ItemStack::getAmount).toList();
+    }
+    private static ItemStack stack(int amount) {
+        return FakeItems.stack("gem", amount);
+    }
+    private Escrow open(SavedNotes notes) throws Exception {
+        Escrow store = FakeItems.escrow(Files.createDirectories(root.resolve("data")), notes, new FakeItems.FakeDisk());
+        store.load(Set.of());
+        return store;
+    }
+    // items go into an offer and out of it again, which leaves them on record as handed over
+    private static void inAndOut(Escrow store, UUID owner, ItemStack... items) {
+        UUID trade = UUID.randomUUID();
+        store.stage(trade, Map.of(owner, List.of(items)));
+        for (ItemStack item : items) store.takenOut(trade, owner, item);
+        store.release(trade);
+    }
+
+    @Test void withoutNotesItemsStayOnRecordUntilTheSaveThatHoldsThem() throws Exception {
+        Escrow store = open(SavedNotes.NONE);
         UUID owner = UUID.randomUUID();
-        store.handOver(owner, List.of(stack(3), stack(5)));
-        store.keepOnly(owner, Arrays.asList(null, stack(4)));
-        store.oweUnsettled(owner, 0, store.mark());
-        assertEquals(List.of(3, 1), store.pendingFor(owner).stream().map(ItemStack::getAmount).toList());
-        store.handOver(owner, List.of(stack(3)));
-        store.keepOnly(owner, List.of());
+        inAndOut(store, owner, stack(3));
+        Set<String> saving = store.unsaved(owner);
+        inAndOut(store, owner, stack(5));                    // after the save was asked for
+        assertTrue(store.saved(owner, saving, true));
+        assertTrue(store.isUnsettled(owner));
+        assertFalse(store.saved(owner, saving, true));
+        store.oweAgain(owner, store.unsaved(owner));
+        assertEquals(List.of(5), amounts(store.pendingFor(owner)));
         assertFalse(store.isUnsettled(owner));
     }
+    @Test void withoutNotesOfferingAnItemAgainDropsItsHandedOverRecord() throws Exception {
+        Escrow store = open(SavedNotes.NONE);
+        UUID owner = UUID.randomUUID();
+        inAndOut(store, owner, stack(3), stack(5));
+        store.offeredAgain(owner, stack(4));
+        store.oweAgain(owner, store.unsaved(owner));
+        assertEquals(List.of(4), amounts(store.pendingFor(owner)));
+        store.offeredAgain(owner, stack(1));                 // nothing on record: nothing to drop
+        assertFalse(store.isUnsettled(owner));
+    }
+    @Test void whatThePlayerNoLongerCarriesIsNotOwedAgain() throws Exception {
+        Escrow store = open(SavedNotes.NONE);
+        UUID owner = UUID.randomUUID();
+        inAndOut(store, owner, stack(3), stack(5));
+        store.leaving(owner, Arrays.asList(null, stack(4)));
+        store.oweAgain(owner, store.unsaved(owner));
+        assertEquals(List.of(3, 1), amounts(store.pendingFor(owner)));
+        inAndOut(store, owner, stack(3));
+        store.leaving(owner, List.of());
+        assertFalse(store.isUnsettled(owner));
+    }
+    @Test void withoutNotesACleanStopTrustsTheFinalSaveUnlessSavingWasFailing() throws Exception {
+        Escrow store = open(SavedNotes.NONE);
+        UUID saved = UUID.randomUUID(), failing = UUID.randomUUID();
+        inAndOut(store, saved, stack(3));
+        inAndOut(store, failing, stack(5));
+        store.stopping(Set.of(failing));
+        assertEquals(List.of(), store.pendingFor(saved));
+        assertEquals(List.of(5), amounts(store.pendingFor(failing)));
+    }
     @Test void aHeldTradesItemsGoWhereStaffSay() throws Exception {
-        Escrow store = open();
+        Escrow store = open(SavedNotes.NONE);
         UUID a = UUID.randomUUID(), b = UUID.randomUUID();
         for (Escrow.Held how : Escrow.Held.values()) {
             UUID session = UUID.randomUUID();
@@ -166,7 +189,78 @@ class EscrowRecoveryTest {
             assertTrue(store.held(session).isEmpty());
             store.settleHeld(session, a, b, how);            // a repeat moves nothing again
         }
-        assertEquals(List.of(3, 5), store.pendingFor(a).stream().map(ItemStack::getAmount).toList());
-        assertEquals(List.of(5, 3), store.pendingFor(b).stream().map(ItemStack::getAmount).toList());
+        assertEquals(List.of(3, 5), amounts(store.pendingFor(a)));
+        assertEquals(List.of(5, 3), amounts(store.pendingFor(b)));
+    }
+
+    // one player whose profile and note the test sets
+    private static final class Profiles implements SavedNotes {
+        UUID on = UUID.randomUUID();
+        final Map<UUID, String> notes = new HashMap<>();
+        @Override public UUID profile(UUID player) { return on; }
+        @Override public boolean hasProfiles() { return true; }
+        @Override public String read(UUID player, String key) { return notes.getOrDefault(on, ""); }
+        @Override public boolean write(UUID player, String key, String note) { notes.put(on, note); return true; }
+    }
+    @Test void owedItemsWaitForTheirProfile() throws Exception {
+        Profiles profiles = new Profiles();
+        Escrow store = open(profiles);
+        UUID owner = UUID.randomUUID(), trade = UUID.randomUUID(), first = profiles.on;
+        store.stage(trade, Map.of(owner, List.of(stack(3))));
+        store.giveBack(trade, owner, null);
+        store.saved(owner, store.unsaved(owner), true);
+        assertEquals(List.of(3), amounts(store.pendingFor(owner)));
+
+        profiles.on = UUID.randomUUID();
+        store.entered(owner);
+        assertEquals(List.of(), store.pendingFor(owner));
+        assertEquals(Set.of(first), store.waitingElsewhere(owner));
+        assertEquals(Map.of(owner, 1), store.outstanding());
+
+        assertEquals(1, store.freeFromProfile(owner));       // staff
+        assertEquals(List.of(3), amounts(store.pendingFor(owner)));
+        assertEquals(0, store.freeFromProfile(owner));
+    }
+    @Test void aHeldTradesItemsBelongToTheProfilesThatTraded() throws Exception {
+        Profiles profiles = new Profiles();
+        Escrow store = open(profiles);
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID(), trade = UUID.randomUUID(), traded = profiles.on;
+        store.stage(trade, Map.of(a, List.of(stack(3)), b, List.of()));
+        profiles.on = UUID.randomUUID();
+        store.settleHeld(trade, a, b, Escrow.Held.DELIVER);
+        assertEquals(List.of(), store.pendingFor(b));
+        profiles.on = traded;
+        assertEquals(List.of(3), amounts(store.pendingFor(b)));
+    }
+    @Test void theNoteKeepsWhatTheFileDoesNotSayYet() throws Exception {
+        Profiles profiles = new Profiles();
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), profiles, disk);
+        store.load(Set.of());
+        UUID owner = UUID.randomUUID(), trade = UUID.randomUUID();
+        store.stage(trade, Map.of(owner, List.of(stack(3))));
+        String offered = profiles.notes.get(profiles.on);
+        assertTrue(offered.matches("in=;out=\\w+"), offered);
+        assertTrue(store.awaitsSave(trade));
+        store.saved(owner, store.unsaved(owner), true);
+        assertFalse(store.awaitsSave(trade));
+        assertEquals(offered, profiles.notes.get(profiles.on));
+        store.flush();                                       // staged, not submitted: the file still lacks it
+        store.stage(trade, Map.of(owner, List.of(stack(3))));
+        assertEquals(offered, profiles.notes.get(profiles.on));
+        store.saveStaged();
+        store.flush();
+        store.stage(trade, Map.of(owner, List.of(stack(3))));
+        assertEquals("", profiles.notes.get(profiles.on));
+    }
+    @Test void leavingWithoutAnotherProfilesItemsKeepsTheirRecord() throws Exception {
+        Profiles profiles = new Profiles();
+        Escrow store = open(profiles);
+        UUID owner = UUID.randomUUID();
+        inAndOut(store, owner, stack(3));
+        profiles.on = UUID.randomUUID();
+        store.entered(owner);
+        store.leaving(owner, List.of());
+        assertEquals(1, store.unsettled(owner));
     }
 }

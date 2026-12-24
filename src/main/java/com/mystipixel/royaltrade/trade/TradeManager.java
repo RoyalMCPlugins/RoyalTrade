@@ -12,10 +12,10 @@ import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
 import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
+import com.mystipixel.royaltrade.util.Inventories;
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
 import java.time.Instant;
@@ -41,6 +41,8 @@ public final class TradeManager {
         NONE,
         OFFLINE,
         NOT_SETTLING,
+        /** An offered item is not known to be out of its owner's saved inventory yet. Nothing moved; ask again. */
+        NOT_SAVED,
         INSUFFICIENT_FUNDS,
         NO_INVENTORY_SPACE,
         ECONOMY_ERROR,
@@ -61,6 +63,7 @@ public final class TradeManager {
     // the first offer change is written at once; later ones inside this window share one more write
     private static final long WRITE_WINDOW_TICKS = 10L;
     private static final long SAVE_RETRY_TICKS = 100L;
+    private static final int MOST_UNSETTLED = 100;
 
     private final PaymentJournal payments;
     private final Logger logger;
@@ -156,8 +159,7 @@ public final class TradeManager {
      * Escrow the current offers. The first change is written at once and later changes within half a
      * second share one more write. Both players' data is saved once the write holding their change is on
      * disk, so a crash can't restore an escrowed item from a stale player save. Escrow first: a crash
-     * between the writes duplicates rather than loses. Items leaving escrow need the reverse order, see
-     * {@link #returnedTo}.
+     * between the writes leaves it in both, and {@link Escrow} finds out which one counts.
      */
     public void persist(TradeSession session) {
         UUID id = ids.get(session);
@@ -175,12 +177,20 @@ public final class TradeManager {
      * player's data has been saved with the item back in it.
      */
     public void returnedTo(Player player, ItemStack stack) {
-        escrow.handOver(player.getUniqueId(), List.of(stack));
+        TradeSession session = sessionOf(player);
+        if (session != null) {
+            escrow.takenOut(ids.get(session), player.getUniqueId(), stack);
+        }
     }
 
     /** Note an item put into an offer, before {@link #persist}: the offer's own record covers it now. */
     public void offered(Player player, ItemStack stack) {
-        escrow.takenBack(player.getUniqueId(), stack);
+        escrow.offeredAgain(player.getUniqueId(), stack);
+    }
+
+    /** Whether so many hand-overs to this player wait for a save that no more items should go in and out. */
+    public boolean savesBehind(Player player) {
+        return escrow.unsettled(player.getUniqueId()) >= MOST_UNSETTLED;
     }
 
     // not deferred: if an autosave or another plugin saves the player while the item they just offered
@@ -270,12 +280,14 @@ public final class TradeManager {
             return;
         }
         UUID id = player.getUniqueId();
-        long mark = escrow.mark();
+        Set<String> items = escrow.unsaved(id);
         Visit visit = visitOf(player);
+        int profile = visit.profile;
         visit.saving++;
         // a disabled RoyalSkyblock answers false: the row it restores later is older than this change
         if (skyblockSave.canConfirm() || SkyblockProfiles.isDown()) {
-            skyblockSave.saveNowAsync(id).thenAccept(saved -> onMainThread(() -> saveAnswered(visit, mark, saved)));
+            skyblockSave.saveNowAsync(id).thenAccept(saved ->
+                    onMainThread(() -> saveAnswered(visit, items, profile, saved)));
             return;
         }
         // a RoyalSkyblock that can't confirm a write: ask for the save and trust it
@@ -287,25 +299,25 @@ public final class TradeManager {
                     + " with escrow.", e);
         }
         skyblockSave.saveNow(id);
-        saveAnswered(visit, mark, true);
+        saveAnswered(visit, items, profile, true);
     }
 
     // one stay of a player on the server. A relog starts a new one, so an answer to a save from before never
     // decides about items handed over since
     private static final class Visit {
         final Player player;
-        // items handed over up to this mark belong to an earlier visit
-        final long since;
-        long until;
         int saving;
+        // counts the profiles they were on; a save asked for on one may be answered by the save of the next
+        int profile;
         boolean left;
+        // what they left with, not known to be saved
+        Set<String> leftWith = Set.of();
         // the last answer was a failed save
         boolean failed;
         boolean retrying;
 
-        Visit(Player player, long since) {
+        Visit(Player player) {
             this.player = player;
-            this.since = since;
         }
     }
 
@@ -314,7 +326,7 @@ public final class TradeManager {
         if (last != null && last.player == player) {
             return last;
         }
-        Visit visit = new Visit(player, last == null ? 0L : last.until);
+        Visit visit = new Visit(player);
         visits.put(player.getUniqueId(), visit);
         return visit;
     }
@@ -330,7 +342,7 @@ public final class TradeManager {
         }
     }
 
-    private void saveAnswered(Visit visit, long mark, boolean saved) {
+    private void saveAnswered(Visit visit, Set<String> items, int profile, boolean saved) {
         visit.saving--;
         if (closed) {
             return;
@@ -338,11 +350,11 @@ public final class TradeManager {
         UUID id = visit.player.getUniqueId();
         if (saved) {
             visit.failed = false;
-            if (escrow.settle(id, visit.since, mark)) {
+            if (escrow.saved(id, items, profile == visit.profile)) {
                 scheduleWrite();
             }
         } else {
-            visit.failed = escrow.isUnsettled(id);      // with nothing at stake there is nothing to wait for
+            visit.failed = !escrow.unsaved(id).isEmpty();      // with nothing at stake there is nothing to wait for
             if (visit.saving == 0 && !visit.left && visit.failed && !visit.retrying) {
                 visit.retrying = true;
                 scheduler.later(() -> retrySave(visit), SAVE_RETRY_TICKS);
@@ -350,19 +362,22 @@ public final class TradeManager {
         }
         if (visit.left && visit.saving == 0) {
             // every save of that visit is answered; what none of them stored is missing when they come back
-            escrow.oweUnsettled(id, visit.since, visit.until);
+            escrow.oweAgain(id, visit.leftWith);
             visits.remove(id, visit);
         }
     }
 
     private void retrySave(Visit visit) {
         visit.retrying = false;
-        if (!visit.left) {
+        UUID id = visit.player.getUniqueId();
+        // a save is coming after the next escrow write; one before it could store the player without an item that
+        // is not on record yet
+        if (!visit.left && !staged.contains(id) && !savesDue.containsKey(id)) {
             saveUnsettled(visit.player);
         }
     }
 
-    /** Whether items a trade gave this player are not yet known to be saved with their inventory. */
+    /** Whether the player must keep the inventory they have until items from a trade are saved with it. */
     public boolean isSaving(Player player) {
         return escrow.isUnsettled(player.getUniqueId());
     }
@@ -378,25 +393,30 @@ public final class TradeManager {
 
     /** Ask for a save if the player has items that are not known to be saved. */
     public void saveUnsettled(Player player) {
-        if (isSaving(player)) {
+        if (!escrow.unsaved(player.getUniqueId()).isEmpty()) {
             savePlayer(player);
         }
+    }
+
+    /** The player's inventory was loaded, on join or after a profile change. */
+    public void entered(Player player) {
+        visitOf(player).profile++;
+        escrow.entered(player.getUniqueId());
+        scheduleWrite();
+        saveUnsettled(player);
     }
 
     /** The player is quitting. The last save decides whether they still have what was handed to them. */
     public void leaving(Player player) {
         UUID id = player.getUniqueId();
-        if (escrow.isUnsettled(id)) {
-            // dropped, stored or spent items exist elsewhere now and must not be owed again
-            List<ItemStack> carried = new ArrayList<>(Arrays.asList(player.getInventory().getContents()));
-            carried.add(player.getItemOnCursor());
-            escrow.keepOnly(id, carried);
-            scheduleWrite();
-        }
+        List<ItemStack> carried = new ArrayList<>(Arrays.asList(player.getInventory().getContents()));
+        carried.add(player.getItemOnCursor());
+        escrow.leaving(id, carried);
         Visit visit = visitOf(player);
         visit.left = true;
-        visit.until = escrow.mark();
-        if (escrow.isUnsettled(id)) {
+        visit.leftWith = escrow.unsaved(id);
+        if (!visit.leftWith.isEmpty()) {
+            scheduleWrite();
             savePlayer(player);
         } else if (visit.saving == 0) {
             visits.remove(id, visit);
@@ -414,18 +434,18 @@ public final class TradeManager {
 
     /**
      * After every trade is cancelled at shutdown. The server and RoyalSkyblock save everyone while stopping, but
-     * nothing can wait for their answer, so handed-over items count as saved unless saving was already failing.
+     * nothing can wait for their answer. Where no note tells the next start what was saved, handed-over items count
+     * as saved unless saving was already failing.
      */
     public void close() {
         closed = true;
-        for (UUID player : escrow.unsettled()) {
-            Visit visit = visits.get(player);
-            if (visit != null && visit.failed) {
-                escrow.oweUnsettled(player, 0L, escrow.mark());
-            } else {
-                escrow.settle(player, 0L, escrow.mark());
+        Set<UUID> failing = new HashSet<>();
+        visits.forEach((player, visit) -> {
+            if (visit.failed) {
+                failing.add(player);
             }
-        }
+        });
+        escrow.stopping(failing);
     }
 
     private void saveInventories(TradeSession session) {
@@ -506,26 +526,34 @@ public final class TradeManager {
             return;
         }
         session.markCancelled();
-        returnEscrow(session, session.a());
-        returnEscrow(session, session.b());
+        UUID id = ids.get(session);
+        boolean owed = false;
+        if (id != null) {
+            escrow.stage(id, offers(session));
+            owed = returnEscrow(id, session, session.a());
+            owed |= returnEscrow(id, session, session.b());
+        }
         forget(session);            // one write: out of the trade's record, on record as handed back
+        if (owed) {
+            // an item offered a moment ago may be on no record yet, and it must be before its owner is saved
+            try {
+                escrow.flush();
+            } catch (RuntimeException e) {
+                logger.log(java.util.logging.Level.SEVERE, "Could not write escrow.yml after a cancelled trade; a"
+                        + " crash before it is written may lose what the players are still owed", e);
+            }
+        }
         saveInventories(session);
     }
 
-    private void returnEscrow(TradeSession session, TradeSession.Side side) {
-        List<ItemStack> items = session.drainItems(side);
-        if (items.isEmpty()) {
-            return;
-        }
+    private boolean returnEscrow(UUID id, TradeSession session, TradeSession.Side side) {
+        session.drainItems(side);
         Player player = Bukkit.getPlayer(side.playerId());
         // a player who dies with the window open gets the close during death handling, after the drops
         // were chosen and before the inventory is wiped, so anything added now would vanish. Owe it and
         // hand it over on respawn instead
-        if (player == null || !player.isOnline() || player.isDead()) {
-            escrow.queue(side.playerId(), items);
-            return;
-        }
-        escrow.queue(side.playerId(), escrow.handTo(player, items));
+        boolean here = player != null && player.isOnline() && !player.isDead();
+        return escrow.giveBack(id, side.playerId(), here ? player : null);
     }
 
     /**
@@ -536,6 +564,10 @@ public final class TradeManager {
     public Failure commit(TradeSession session) {
         if (session.state() != TradeSession.State.SETTLING || !ids.containsKey(session)) {
             return Failure.NOT_SETTLING;
+        }
+        if (escrow.awaitsSave(ids.get(session))) {
+            // delivered now, a crash would leave the item with both players
+            return Failure.NOT_SAVED;
         }
 
         Player pa = Bukkit.getPlayer(session.a().playerId());
@@ -574,7 +606,7 @@ public final class TradeManager {
             return Failure.INSUFFICIENT_FUNDS;
         }
         // simulated against live contents: space freed by a player's own escrowed offer counts
-        if (!hasSpaceFor(pa, session.b().offered()) || !hasSpaceFor(pb, session.a().offered())) {
+        if (!Inventories.fits(pa, session.b().offered()) || !Inventories.fits(pb, session.a().offered())) {
             return Failure.NO_INVENTORY_SPACE;
         }
 
@@ -585,6 +617,9 @@ public final class TradeManager {
         } catch (RuntimeException e) {
             logger.log(java.util.logging.Level.SEVERE, "Cannot persist trade intent; no payment attempted", e);
             return Failure.ECONOMY_ERROR;
+        }
+        if (escrow.awaitsSave(id)) {
+            return Failure.NOT_SAVED;
         }
         // one intent write guards every leg and the delivery; the results go out with the close
         List<PaymentJournal.Leg> legs = List.of(
@@ -634,20 +669,13 @@ public final class TradeManager {
             payments.delivering(attempt);
             toA = session.drainItems(session.b());
             toB = session.drainItems(session.a());
-            // addItem lowers the amount of a stack it merges into one the player already holds, so the
-            // log and the EconGuard report get their own copies
-            List<ItemStack> gaveToA = copies(toA);
-            List<ItemStack> gaveToB = copies(toB);
             // one write moves the items from the trade's record to their new owners', where they stay until
             // each inventory is saved. It must be on disk before the receipt closes. Each offer leaves the
             // record as it is given, so a hold in between only has what is still to be given
-            give(pa, toA);
-            escrow.handOver(pa.getUniqueId(), gaveToA);
-            escrow.stage(id, Map.of(pb.getUniqueId(), List.of()));
-            give(pb, toB);
-            escrow.handOver(pb.getUniqueId(), gaveToB);
-            toA = gaveToA;
-            toB = gaveToB;
+            Inventories.give(pa, toA);
+            escrow.handOver(id, pb.getUniqueId(), pa.getUniqueId());
+            Inventories.give(pb, toB);
+            escrow.handOver(id, pa.getUniqueId(), pb.getUniqueId());
             escrow.release(id);
             escrow.flush();
             unregister(session);
@@ -761,45 +789,6 @@ public final class TradeManager {
         logger.log(java.util.logging.Level.SEVERE, "Trade held for payment reconciliation. Receipt "
                 + attempt + "; session " + ids.get(session) + ". Do not automatically retry or return escrow.", cause);
         return Failure.RECOVERY_REQUIRED;
-    }
-
-    // simulated on a copy because addItem is the only thing that knows how stacking resolves
-    private boolean hasSpaceFor(Player player, List<ItemStack> incoming) {
-        if (incoming.isEmpty()) {
-            return true;
-        }
-        Inventory probe = Bukkit.createInventory(null, 36);
-        ItemStack[] storage = player.getInventory().getStorageContents();
-        ItemStack[] copy = new ItemStack[storage.length];
-        for (int i = 0; i < storage.length; i++) {
-            copy[i] = storage[i] == null ? null : storage[i].clone();
-        }
-        probe.setContents(copy);
-        List<ItemStack> clones = new ArrayList<>(incoming.size());
-        for (ItemStack stack : incoming) {
-            clones.add(stack.clone());
-        }
-        return probe.addItem(clones.toArray(new ItemStack[0])).isEmpty();
-    }
-
-    private static List<ItemStack> copies(List<ItemStack> items) {
-        List<ItemStack> out = new ArrayList<>(items.size());
-        for (ItemStack stack : items) {
-            out.add(stack.clone());
-        }
-        return List.copyOf(out);
-    }
-
-    // space was checked, so leftovers shouldn't happen; dropped rather than lost if they do
-    private void give(Player player, List<ItemStack> items) {
-        if (items.isEmpty()) {
-            return;
-        }
-        Map<Integer, ItemStack> leftover =
-                player.getInventory().addItem(items.toArray(new ItemStack[0]));
-        for (ItemStack stack : leftover.values()) {
-            player.getWorld().dropItemNaturally(player.getLocation(), stack);
-        }
     }
 
     /** Every live session, for shutdown. */
