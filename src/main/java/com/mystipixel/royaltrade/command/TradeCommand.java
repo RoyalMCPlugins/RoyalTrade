@@ -24,6 +24,8 @@ import java.util.UUID;
  */
 public final class TradeCommand implements CommandExecutor, TabCompleter, Listener {
 
+    static final String TRADE_PERMISSION = "royaltrade.trade";
+
     private final RoyalTradePlugin plugin;
     private final Map<UUID, Long> lastRequest = new HashMap<>();
 
@@ -48,6 +50,16 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             return true;
         }
 
+        // items owed from a cancelled trade belong to the player, so claiming needs no trade permission
+        if (args[0].equalsIgnoreCase("claim")) {
+            com.mystipixel.royaltrade.trade.TradeListener.deliverOwed(plugin, player, true);
+            return true;
+        }
+        if (!player.hasPermission(TRADE_PERMISSION)) {
+            plugin.messages().send(player, "no-permission");
+            return true;
+        }
+
         // /trade toggle: a player named "toggle" becomes unreachable by name, as with "reload"
         if (args[0].equalsIgnoreCase("toggle")) {
             boolean nowBlocking = plugin.toggles().toggle(player.getUniqueId());
@@ -56,12 +68,19 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
         }
 
         Player target = Bukkit.getPlayerExact(args[0]);
-        if (target == null || !target.isOnline()) {
+        // a vanished player answers like an offline one, so /trade can't be used to find them; one who
+        // asked to trade has shown themselves, and can be accepted
+        if (target == null || !target.isOnline() || (!player.canSee(target)
+                && !plugin.trades().hasRequest(player, target, plugin.requestExpiryMillis()))) {
             plugin.messages().send(player, "no-such-player");
             return true;
         }
         if (target.equals(player)) {
             plugin.messages().send(player, "cannot-trade-self");
+            return true;
+        }
+        if (!target.hasPermission(TRADE_PERMISSION)) {
+            plugin.messages().send(player, "they-cannot-trade", Map.of("player", target.getName()));
             return true;
         }
         if (plugin.trades().needsRecovery(player) || plugin.trades().needsRecovery(target)) {
@@ -169,8 +188,12 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             if ("toggle".startsWith(prefix)) {
                 out.add("toggle");
             }
+            if ("claim".startsWith(prefix) && !plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+                out.add("claim");
+            }
             for (Player online : Bukkit.getOnlinePlayers()) {
-                if (!online.equals(player) && online.getName().toLowerCase().startsWith(prefix)) {
+                if (!online.equals(player) && player.canSee(online)
+                        && online.getName().toLowerCase().startsWith(prefix)) {
                     out.add(online.getName());
                 }
             }

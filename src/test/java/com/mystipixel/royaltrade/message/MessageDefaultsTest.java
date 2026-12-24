@@ -105,11 +105,9 @@ class MessageDefaultsTest {
                 shipped.getString("request-received"));
         assertEquals("&cThis trade is on hold because a payment could not be confirmed. Contact staff; "
                 + "do not repeat the trade.", shipped.getString("payment-recovery"));
-        assertEquals("&aYou were holding items in a trade when the server stopped. They are back in your "
-                + "inventory.", shipped.getString("returned-items"));
         assertEquals("&7Leave it blank to keep the current offer.", shipped.getString("coins-prompt"));
         assertEquals("&aDone", shipped.getString("input.confirm"));
-        assertEquals(48, shipped.getKeys(true).stream().filter(shipped::isString).count());
+        assertEquals(52, shipped.getKeys(true).stream().filter(shipped::isString).count());
     }
 
     @Test

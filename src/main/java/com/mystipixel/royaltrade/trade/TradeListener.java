@@ -249,18 +249,38 @@ public final class TradeListener implements Listener {
         if (Bukkit.getPlayer(player.getUniqueId()) != player) {
             return;
         }
+        deliverOwed(plugin, player, false);
+    }
+
+    /**
+     * Give a player what they are owed from cancelled or interrupted trades, as far as it fits. Also
+     * {@code /trade claim}; {@code sayIfNone} answers a claim with nothing waiting.
+     */
+    public static void deliverOwed(RoyalTradePlugin plugin, Player player, boolean sayIfNone) {
         // a dead player's inventory is wiped or replaced on respawn; the respawn delivers instead
         if (player.isDead()) {
+            return;
+        }
+        if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            if (sayIfNone) {
+                plugin.messages().send(player, "claim-nothing");
+            }
             return;
         }
         int delivered = plugin.escrow().deliver(player);
         if (delivered > 0) {
             plugin.skyblockSave().saveNow(player.getUniqueId());
-        }
-        if (delivered > 0) {
             plugin.messages().send(player, "returned-items");
         }
         if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            plugin.messages().send(player, "returned-partial");
+        }
+    }
+
+    /** After a cancel: tell a living player when some of their offer didn't fit and is waiting for them. */
+    public static void noteHeldBack(RoyalTradePlugin plugin, Player player) {
+        if (player != null && player.isOnline() && !player.isDead()
+                && !plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
             plugin.messages().send(player, "returned-partial");
         }
     }
@@ -279,17 +299,18 @@ public final class TradeListener implements Listener {
         }
         plugin.textInput().request(player,
                 List.of(plugin.messages().raw("coins-prompt-title"), plugin.messages().raw("coins-prompt")),
-                typed -> applyCoins(player, typed));
+                typed -> applyCoins(player, session, typed));
     }
 
-    // typed is null when no answer is coming
-    private void applyCoins(Player player, String typed) {
+    // typed is null when no answer is coming; prompted is the trade the prompt was opened for
+    void applyCoins(Player player, TradeSession prompted, String typed) {
         if (typed == null && plugin.textInput().isWaiting(player)) {
             return;                      // a newer coin prompt is up and still needs awaitingCoins
         }
         awaitingCoins.remove(player.getUniqueId());
         TradeSession session = plugin.trades().sessionOf(player);
-        if (session == null) {
+        // a late answer from an older trade's prompt must not touch a newer trade
+        if (session == null || session != prompted) {
             return;
         }
         if (typed == null && !screenFree(player)) {
@@ -383,12 +404,18 @@ public final class TradeListener implements Listener {
             plugin.gui().forget(p);
             if (p.equals(actor)) {
                 if (tellActor) {
-                    plugin.messages().send(p, "cancelled");
+                    // whoever died gets their offer after the respawn, not now
+                    if (p.isDead() && !plugin.escrow().pendingFor(p.getUniqueId()).isEmpty()) {
+                        plugin.messages().send(p, "cancelled-dead");
+                    } else {
+                        plugin.messages().send(p, "cancelled");
+                    }
                 }
             } else {
                 plugin.messages().send(p, "cancelled-by-other",
                         Map.of("player", actor.getName()));
             }
+            noteHeldBack(plugin, p);
         }
     }
 }

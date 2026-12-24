@@ -109,12 +109,23 @@ class SettlementJournalTest {
 
     // every economy call checks that its own leg is already IN_FLIGHT on disk
     private void pays(boolean debitA, boolean debitB, boolean creditA, boolean creditB, boolean refundA) {
-        when(economy.withdraw(eq(a), anyDouble())).thenAnswer(call -> leg("debit-a", debitA));
+        pays(debitA, debitB, creditA, creditB, refundA, true, true);
+    }
+
+    // a later leg on the same account and direction is told apart by its own IN_FLIGHT mark on disk
+    private void pays(boolean debitA, boolean debitB, boolean creditA, boolean creditB, boolean refundA,
+                      boolean reverseA, boolean refundB) {
+        when(economy.withdraw(eq(a), anyDouble())).thenAnswer(call -> marked("reverse-a")
+                ? leg("reverse-a", reverseA) : leg("debit-a", debitA));
         when(economy.withdraw(eq(b), anyDouble())).thenAnswer(call -> leg("debit-b", debitB));
-        when(economy.deposit(eq(a), anyDouble())).thenAnswer(call ->
-                leg(onDisk().getProperty("leg.refund-a.status") != null ? "refund-a" : "credit-a",
-                        onDisk().getProperty("leg.refund-a.status") != null ? refundA : creditA));
-        when(economy.deposit(eq(b), anyDouble())).thenAnswer(call -> leg("credit-b", creditB));
+        when(economy.deposit(eq(a), anyDouble())).thenAnswer(call -> marked("refund-a")
+                ? leg("refund-a", refundA) : leg("credit-a", creditA));
+        when(economy.deposit(eq(b), anyDouble())).thenAnswer(call -> marked("refund-b")
+                ? leg("refund-b", refundB) : leg("credit-b", creditB));
+    }
+
+    private boolean marked(String step) throws IOException {
+        return onDisk().getProperty("leg." + step + ".status") != null;
     }
 
     private boolean leg(String step, boolean result) throws IOException {
@@ -221,14 +232,27 @@ class SettlementJournalTest {
         assertEveryCrashPointClaimsNoMoreThanTheProviderDid(List.of("debit-a", "debit-b", "credit-a", "credit-b", "refund-a"));
     }
 
-    @Test void aHeldTradeClaimsNoMoreThanTheProviderDidAtAnyCrashPoint() throws IOException {
+    @Test void aRefusedCreditIsUnwoundAndClaimsNoMoreThanTheProviderDidAtAnyCrashPoint() throws IOException {
         pays(true, true, true, false, true);
+        assertEquals(TradeManager.Failure.ECONOMY_ERROR, settle(10, 20));
+        verify(economy).withdraw(a, 20);        // A gives back what credit-a paid
+        verify(economy).deposit(a, 10);
+        verify(economy).deposit(b, 20);
+        assertTrue(journal.pending().isEmpty());
+        assertFalse(manager.needsRecovery(a));
+        verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
+        assertEveryCrashPointClaimsNoMoreThanTheProviderDid(
+                List.of("debit-a", "debit-b", "credit-a", "credit-b", "reverse-a", "refund-a", "refund-b"));
+    }
+
+    @Test void aHeldTradeClaimsNoMoreThanTheProviderDidAtAnyCrashPoint() throws IOException {
+        pays(true, true, true, false, true, false, true);
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, settle(10, 20));
         // the held result reaches disk on its own, without another journal call
         long deadline = System.currentTimeMillis() + 5_000;
         // a pause between reads: on Windows a file being read can't be replaced, and a tight loop of
         // reads kept the writer out
-        while (!"REJECTED".equals(onDisk().getProperty("leg.credit-b.status")) && System.currentTimeMillis() < deadline) {
+        while (!"REJECTED".equals(onDisk().getProperty("leg.reverse-a.status")) && System.currentTimeMillis() < deadline) {
             try {
                 Thread.sleep(20);
             } catch (InterruptedException interrupted) {
@@ -237,7 +261,8 @@ class SettlementJournalTest {
             }
         }
         assertEquals("REJECTED", onDisk().getProperty("leg.credit-b.status"));
-        assertEveryCrashPointClaimsNoMoreThanTheProviderDid(List.of("debit-a", "debit-b", "credit-a", "credit-b"));
+        assertEquals("REJECTED", onDisk().getProperty("leg.reverse-a.status"));
+        assertEveryCrashPointClaimsNoMoreThanTheProviderDid(List.of("debit-a", "debit-b", "credit-a", "credit-b", "reverse-a"));
     }
 
     @Test void aJournalThatCannotBeginRefusesBeforeAnyPayment() {

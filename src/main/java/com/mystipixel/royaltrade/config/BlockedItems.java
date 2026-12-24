@@ -47,6 +47,12 @@ public final class BlockedItems {
             String entry = raw.trim();
             if (entry.contains(":") && !entry.toLowerCase(Locale.ROOT).startsWith("minecraft:")) {
                 String[] parts = entry.toLowerCase(Locale.ROOT).split(":", 2);
+                // checked here once, or every click on an item with meta would throw
+                if (NamespacedKey.fromString(parts[0] + ":item") == null || parts[1].isEmpty()) {
+                    logger.warning("blocked-items entry '" + entry + "' is not a valid namespaced item id"
+                            + " (lower-case letters, digits, '.', '_' and '-' before the colon); ignoring it.");
+                    continue;
+                }
                 ecoIds.add(new String[]{parts[0], parts[1]});
                 continue;
             }

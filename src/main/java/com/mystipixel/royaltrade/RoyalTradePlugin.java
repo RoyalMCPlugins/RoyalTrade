@@ -194,63 +194,88 @@ public final class RoyalTradePlugin extends JavaPlugin {
     private void tickSettling() {
         long now = System.currentTimeMillis();
         for (TradeSession session : trades.active()) {
-            if (session.state() == TradeSession.State.ACTIVE
-                    && now - session.changedAt() < confirmDelayMillis + 1000L) {
-                gui.render(session);             // count the confirm delay down, then clear it
-                continue;
-            }
-            if (session.state() != TradeSession.State.SETTLING) {
-                continue;
-            }
-            if (now - session.settlingSince() < settleMillis) {
-                gui.render(session);             // tick the countdown item once a second
-                continue;
-            }
-            Player a = Bukkit.getPlayer(session.a().playerId());
-            Player b = Bukkit.getPlayer(session.b().playerId());
-            TradeManager.Failure failure = trades.commit(session);
-            if (failure == TradeManager.Failure.NONE) {
-                closeBoth(a, b);
-                if (a != null) {
-                    messages.send(a, "completed");
+            // one broken trade must not stop the others settling
+            try {
+                tickSettling(session, now);
+            } catch (RuntimeException | LinkageError e) {
+                getLogger().log(java.util.logging.Level.SEVERE, "Could not settle trade "
+                        + trades.idOf(session) + "; it goes back to the players", e);
+                if (session.state() == TradeSession.State.SETTLING) {
+                    // thrown before anything moved, or commit would have held the trade
+                    session.abortSettling();
+                    gui.render(session);
+                    for (TradeSession.Side side : java.util.List.of(session.a(), session.b())) {
+                        Player player = Bukkit.getPlayer(side.playerId());
+                        if (player != null) {
+                            messages.send(player, "economy-error");
+                        }
+                    }
                 }
-                if (b != null) {
-                    messages.send(b, "completed");
-                }
-                continue;
             }
-            // a failed commit goes back to the players so they can fix it and confirm again
-            if (failure == TradeManager.Failure.RECOVERY_REQUIRED) {
-                closeBoth(a, b);
-                if (a != null) messages.send(a, "payment-recovery");
-                if (b != null) messages.send(b, "payment-recovery");
-                continue;
-            }
-            session.abortSettling();
-            String key = switch (failure) {
-                case INSUFFICIENT_FUNDS -> "not-enough-money";
-                case NO_INVENTORY_SPACE -> "full-inventory";
-                case ECONOMY_ERROR -> "economy-error";
-                case OFFLINE -> "other-left";
-                case RESTRICTED -> "trade-restricted";
-                case REFUSED_ITEM -> "offer-refused";
-                default -> "cancelled";
-            };
-            // a restriction or a refused item won't clear by confirming again, so it ends the trade like
-            // a departure and every offered item goes back to its owner
-            if (failure == TradeManager.Failure.OFFLINE || failure == TradeManager.Failure.RESTRICTED
-                    || failure == TradeManager.Failure.REFUSED_ITEM) {
-                trades.cancel(session);
-                closeBoth(a, b);
-            } else {
-                gui.render(session);
-            }
+        }
+    }
+
+    private void tickSettling(TradeSession session, long now) {
+        if (session.state() == TradeSession.State.ACTIVE
+                && now - session.changedAt() < confirmDelayMillis + 1000L) {
+            gui.render(session);             // count the confirm delay down, then clear it
+            return;
+        }
+        if (session.state() != TradeSession.State.SETTLING) {
+            return;
+        }
+        if (now - session.settlingSince() < settleMillis) {
+            gui.render(session);             // tick the countdown item once a second
+            return;
+        }
+        Player a = Bukkit.getPlayer(session.a().playerId());
+        Player b = Bukkit.getPlayer(session.b().playerId());
+        TradeManager.Failure failure = trades.commit(session);
+        if (failure == TradeManager.Failure.NONE) {
+            closeBoth(a, b);
             if (a != null) {
-                messages.send(a, key);
+                messages.send(a, "completed");
             }
             if (b != null) {
-                messages.send(b, key);
+                messages.send(b, "completed");
             }
+            return;
+        }
+        // a failed commit goes back to the players so they can fix it and confirm again
+        if (failure == TradeManager.Failure.RECOVERY_REQUIRED) {
+            closeBoth(a, b);
+            if (a != null) messages.send(a, "payment-recovery");
+            if (b != null) messages.send(b, "payment-recovery");
+            return;
+        }
+        session.abortSettling();
+        String key = switch (failure) {
+            case INSUFFICIENT_FUNDS -> "not-enough-money";
+            case NO_INVENTORY_SPACE -> "full-inventory";
+            case ECONOMY_ERROR -> "economy-error";
+            case OFFLINE -> "other-left";
+            case RESTRICTED -> "trade-restricted";
+            case REFUSED_ITEM -> "offer-refused";
+            default -> "cancelled";
+        };
+        // a restriction or a refused item won't clear by confirming again, so it ends the trade like
+        // a departure and every offered item goes back to its owner
+        if (failure == TradeManager.Failure.OFFLINE || failure == TradeManager.Failure.RESTRICTED
+                || failure == TradeManager.Failure.REFUSED_ITEM) {
+            trades.cancel(session);
+            closeBoth(a, b);
+        } else {
+            gui.render(session);
+        }
+        if (a != null) {
+            messages.send(a, key);
+        }
+        if (b != null) {
+            messages.send(b, key);
+        }
+        if (session.finished()) {
+            TradeListener.noteHeldBack(this, a);
+            TradeListener.noteHeldBack(this, b);
         }
     }
 

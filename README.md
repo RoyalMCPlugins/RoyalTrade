@@ -80,9 +80,14 @@ an older version keep working without being rewritten.
 ## Commands
 
 ```
-/trade <player>     Send a request, or accept one already waiting from that player
-/trade reload       Reload config and messages          (royaltrade.admin)
+/trade <player>     Send a request, or accept one already waiting from that player   (royaltrade.trade)
+/trade toggle       Block or allow incoming trade requests                           (royaltrade.trade)
+/trade claim        Take items from a cancelled trade that did not fit at the time
+/trade reload       Reload config and messages                                       (royaltrade.admin)
 ```
+
+`royaltrade.trade` is given to everyone by default. A player without it can't send or accept trades,
+and nobody can open a trade with them. Players you can't see (vanished staff) count as offline.
 
 One command does both halves deliberately. The second player types what the first player typed, so
 there is no separate accept command that could land on a trade they did not mean to join.

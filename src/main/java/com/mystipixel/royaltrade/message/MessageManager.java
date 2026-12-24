@@ -19,7 +19,9 @@ public final class MessageManager {
 
     // wording shipped by earlier versions; a file still holding it shows today's default instead
     private static final Map<String, String> RETIRED = Map.of(
-            "coins-prompt", "&7Type an amount on the sign, or leave it blank to keep the current offer.");
+            "coins-prompt", "&7Type an amount on the sign, or leave it blank to keep the current offer.",
+            "returned-partial", "&eSome items from an interrupted trade did not fit. Make room and rejoin.",
+            "returned-items", "&aYou were holding items in a trade when the server stopped. They are back in your inventory.");
 
     private final File file;
     private final Logger logger;
