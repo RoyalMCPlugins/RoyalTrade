@@ -204,6 +204,31 @@ public final class PaymentJournal {
         open.remove(id);
     }
 
+    /**
+     * Staff settled this payment by hand: closes the receipt whatever its legs say, with who did it and their
+     * note. The legs stay as they were found.
+     */
+    public synchronized void resolve(UUID id, Map<String, String> resolution) {
+        Properties p = record(id);
+        if (p == null || !open.containsKey(id)) throw new IllegalStateException("No held payment " + id);
+        dropUnrun(id, p);
+        resolution.forEach((key, value) -> p.setProperty("resolved." + key, value));
+        unsaved.remove(id);
+        await(id, writer.submit(Map.of(id, new Change(serialise(p), true, false))));
+        open.remove(id);
+    }
+
+    /** Deletes closed receipts last written before {@code time}. Returns how many. Any thread. */
+    public int deleteReceiptsBefore(long time) throws IOException {
+        int deleted = 0;
+        try (var files = Files.list(receipts)) {
+            for (Path file : files.filter(f -> f.getFileName().toString().endsWith(".properties")).toList()) {
+                if (Files.getLastModifiedTime(file).toMillis() < time && Files.deleteIfExists(file)) deleted++;
+            }
+        }
+        return deleted;
+    }
+
     /** Drop a record no payment was attempted under, after {@link #begin} failed or timed out. */
     public synchronized void discard(UUID id) {
         Properties p = open.get(id);

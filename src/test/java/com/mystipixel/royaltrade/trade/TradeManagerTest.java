@@ -601,4 +601,43 @@ class TradeManagerTest {
         assertTrue(journal.pending().isEmpty());
         assertEquals(1, session.a().offered().size());
     }
+    @Test void aResolvedHoldFreesBothPlayersAndMovesNoMoney() {
+        when(economy.withdraw(a, 10)).thenThrow(new IllegalStateException("unknown outcome"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        UUID id = manager.idOf(session);
+        UUID receipt = manager.holds().keySet().iterator().next();
+        clearInvocations(economy);
+        manager.resolve(receipt, Escrow.Held.RETURN, "admin", "checked");
+        verify(escrow).settleHeld(id, a.getUniqueId(), b.getUniqueId(), Escrow.Held.RETURN);
+        verifyNoInteractions(economy);
+        assertTrue(manager.holds().isEmpty());
+        assertFalse(manager.inTrade(a));
+        assertFalse(manager.inTrade(b));
+        assertThrows(NullPointerException.class, () -> manager.resolve(receipt, Escrow.Held.RETURN, "admin", "again"));
+        manager.open(a, b);
+    }
+    @Test void aHoldStaysWhenItsItemsCannotBeWritten() {
+        when(economy.withdraw(a, 10)).thenThrow(new IllegalStateException("unknown outcome"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        UUID receipt = manager.holds().keySet().iterator().next();
+        doThrow(new java.io.UncheckedIOException(new java.io.IOException("disk full"))).when(escrow).settleHeld(any(), any(), any(), any());
+        assertThrows(RuntimeException.class, () -> manager.resolve(receipt, Escrow.Held.RETURN, "admin", "x"));
+        assertEquals(1, manager.holds().size());
+        assertTrue(manager.inTrade(a));
+    }
+    @Test void aHoldBetweenTheTwoDeliveriesOnlyKeepsWhatIsStillToBeGiven() {
+        when(b.getInventory().addItem(any(ItemStack[].class))).thenThrow(new IllegalStateException("inventory failure"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        UUID id = manager.idOf(session);
+        verify(escrow).handOver(eq(a.getUniqueId()), any());
+        verify(escrow).stage(id, Map.of(b.getUniqueId(), List.of()));       // B's offer reached A
+        verify(escrow, never()).handOver(eq(b.getUniqueId()), any());
+        verify(escrow, never()).release(any());
+        verify(escrow, atLeastOnce()).saveStaged();
+    }
+    @Test void aReportThatFailsDoesNotFailTheTrade() {
+        doThrow(new IllegalStateException("log")).when(log).record(any(), any(), any(), any(), any(), anyDouble(), anyDouble());
+        assertEquals(TradeManager.Failure.NONE, manager.commit(session));
+        assertTrue(session.finished());
+    }
 }

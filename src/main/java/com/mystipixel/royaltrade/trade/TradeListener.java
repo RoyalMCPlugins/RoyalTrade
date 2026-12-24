@@ -52,10 +52,6 @@ public final class TradeListener implements Listener {
         if (!(event.getWhoClicked() instanceof Player player)) {
             return;
         }
-        TradeSession session = plugin.trades().sessionOf(player);
-        if (session == null) {
-            return;
-        }
         boolean top = event.getClickedInventory() != null
                 && event.getClickedInventory().equals(event.getView().getTopInventory());
         if (!plugin.gui().isTradeView(player, event.getView().getTopInventory())) {
@@ -68,6 +64,10 @@ public final class TradeListener implements Listener {
         // cancel clicks in the player's own inventory too, or a shift-click bypasses the session
         event.setCancelled(true);
 
+        TradeSession session = plugin.trades().sessionOf(player);
+        if (session == null) {
+            return;                              // the window shows copies, so it stays locked to the end
+        }
         TradeSession.Side side = session.sideOf(player.getUniqueId());
         if (side == null) {
             return;
@@ -250,7 +250,8 @@ public final class TradeListener implements Listener {
     public void enterProfile(Player player) {
         // an older RoyalSkyblock only tells afterwards, so requests are dropped here too
         plugin.trades().forgetRequests(player.getUniqueId());
-        // RoyalSkyblock writes in order: once a save asked for now is confirmed, the old profile is written too
+        // RoyalSkyblock writes in order: once a save asked for now is confirmed, the old profile's turn has passed
+        // too. If exactly that row could not be written, RoyalSkyblock logs it but can't tell us
         plugin.trades().saveUnsettled(player);
         if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);

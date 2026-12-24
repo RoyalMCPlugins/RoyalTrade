@@ -101,6 +101,9 @@ and you are told which one it is.
 /trade deny <player>  Turn down a request                                            (royaltrade.trade)
 /trade toggle       Block or allow incoming trade requests                           (royaltrade.trade)
 /trade claim        Take items from a cancelled trade that did not fit at the time
+/trade log <player> [page]   A player's past trades, with trade history on           (royaltrade.log)
+/trade view <id>    Open a past trade; admins can click an item for a copy           (royaltrade.log)
+/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed (royaltrade.admin)
 /trade reload       Reload config and messages                                       (royaltrade.admin)
 ```
 
@@ -142,6 +145,9 @@ may trade. Changing profile ends an open trade first, so the offer returns to th
 An older RoyalSkyblock (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
 blocks the typed `/trade` command on Ironman profiles.
 
+**PlaceholderAPI** gets `%royaltrade_in_trade%`, `%royaltrade_partner%`, `%royaltrade_requests_blocked%` and
+`%royaltrade_owed%` (how many items are waiting for the player).
+
 **Other plugins** can listen to the events in `com.mystipixel.royaltrade.api`. `TradeRequestEvent`,
 `TradeAcceptEvent` and `TradeSettleEvent` can be cancelled; the plugin that cancels tells the player why.
 `TradeCompleteEvent` reports what changed hands.
@@ -153,7 +159,11 @@ blocks the typed `/trade` command on Ironman profiles.
 Every completed trade is appended to `trades.log`: timestamp, both players and UUIDs, every stack
 with its custom name, and both coin amounts.
 
-A flat file rather than a database on purpose. The question this answers is "what did these two trade
+Set `monthly-trade-log` to start a new file each month. Turn on `history` in `config.yml` to also keep every trade
+with its real items in SQLite or MySQL, so staff can list a player's trades, open one in a window and hand out a
+copy of an item. Each copy is written to the server log. If the database can't be opened, only the history is off.
+
+The log is a flat file on purpose. The question this answers is "what did these two trade
 on Tuesday", asked days later by an admin, and `grep` answers it without a query tool or a
 dependency.
 

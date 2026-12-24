@@ -155,4 +155,18 @@ class EscrowRecoveryTest {
         store.keepOnly(owner, List.of());
         assertFalse(store.isUnsettled(owner));
     }
+    @Test void aHeldTradesItemsGoWhereStaffSay() throws Exception {
+        Escrow store = open();
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+        for (Escrow.Held how : Escrow.Held.values()) {
+            UUID session = UUID.randomUUID();
+            store.hold(session, Map.of(a, List.of(stack(3)), b, List.of(stack(5))));
+            assertEquals(Set.of(a, b), store.held(session).keySet());
+            store.settleHeld(session, a, b, how);
+            assertTrue(store.held(session).isEmpty());
+            store.settleHeld(session, a, b, how);            // a repeat moves nothing again
+        }
+        assertEquals(List.of(3, 5), store.pendingFor(a).stream().map(ItemStack::getAmount).toList());
+        assertEquals(List.of(5, 3), store.pendingFor(b).stream().map(ItemStack::getAmount).toList());
+    }
 }

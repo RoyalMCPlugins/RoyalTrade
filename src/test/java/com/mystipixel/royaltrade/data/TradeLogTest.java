@@ -26,7 +26,7 @@ class TradeLogTest {
         Locale previous = Locale.getDefault();
         Locale.setDefault(Locale.GERMANY);
         try {
-            TradeLog log = new TradeLog(folder.toFile(), Logger.getLogger("test"));
+            TradeLog log = new TradeLog(folder.toFile(), () -> false, Logger.getLogger("test"));
             log.record(UUID.randomUUID(), player("a"), player("b"), List.of(), List.of(), 1234.5, 0);
             log.close();
         } finally {
@@ -38,7 +38,7 @@ class TradeLogTest {
     }
 
     @Test void linesQueuedTogetherAreAllAppendedInOrder() throws Exception {
-        TradeLog log = new TradeLog(folder.toFile(), Logger.getLogger("test"));
+        TradeLog log = new TradeLog(folder.toFile(), () -> false, Logger.getLogger("test"));
         for (int i = 0; i < 50; i++) {
             log.record(UUID.randomUUID(), player("a" + i), player("b"), List.of(), List.of(), i, 0);
         }
@@ -47,6 +47,17 @@ class TradeLogTest {
         assertEquals(50, lines.size());
         for (int i = 0; i < 50; i++) {
             assertTrue(lines.get(i).contains(" a" + i + "("), lines.get(i));
+        }
+    }
+
+    @Test void aMonthlyLogHasTheMonthInItsName() throws Exception {
+        TradeLog log = new TradeLog(folder.toFile(), () -> true, Logger.getLogger("test"));
+        log.resolved(UUID.randomUUID(), "admin", "RETURN", "refunded by hand");
+        log.close();
+        try (var files = Files.list(folder)) {
+            Path file = files.findFirst().orElseThrow();
+            assertTrue(file.getFileName().toString().matches("trades-\\d{4}-\\d{2}\\.log"), file.toString());
+            assertTrue(Files.readString(file).contains("resolved by admin: RETURN. refunded by hand"));
         }
     }
 }

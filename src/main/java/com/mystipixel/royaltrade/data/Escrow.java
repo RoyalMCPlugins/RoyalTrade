@@ -46,6 +46,16 @@ public final class Escrow {
     // staged changes that no write has picked up yet
     private boolean staged;
 
+    /** What staff decided about the items of a held trade. */
+    public enum Held {
+        /** Each player gets their own offer back. */
+        RETURN,
+        /** Each player gets what the other offered. */
+        DELIVER,
+        /** The items are already where they belong. */
+        DISCARD
+    }
+
     private record HandedOver(ItemStack stack, long mark) {
     }
 
@@ -256,6 +266,38 @@ public final class Escrow {
     public void release(UUID sessionId) {
         data.set(ESCROW + "." + sessionId, null);
         save();
+    }
+
+    /** What each player has in a session's record, leaving out empty offers. */
+    public Map<UUID, List<ItemStack>> held(UUID sessionId) {
+        Map<UUID, List<ItemStack>> out = new LinkedHashMap<>();
+        String base = ESCROW + "." + sessionId;
+        if (data.isConfigurationSection(base)) {
+            for (String owner : data.getConfigurationSection(base).getKeys(false)) {
+                List<ItemStack> items = stacks(base + "." + owner);
+                if (!items.isEmpty()) {
+                    out.put(UUID.fromString(owner), items);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Staff settled a held trade between {@code a} and {@code b}: its items become owed to whoever gets them, in
+     * the same write that ends its record. On disk when this returns, and a second call finds nothing to move.
+     */
+    public void settleHeld(UUID sessionId, UUID a, UUID b, Held how) {
+        held(sessionId).forEach((owner, items) -> {
+            switch (how) {
+                case RETURN -> owe(owner, items);
+                case DELIVER -> owe(owner.equals(a) ? b : a, items);
+                case DISCARD -> { }
+            }
+        });
+        data.set(ESCROW + "." + sessionId, null);
+        save();
+        flush();
     }
 
     /** Owe a player some items. Appends to what they are already owed. */

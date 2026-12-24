@@ -65,3 +65,29 @@ scam-warnings: false
 
 # Show what the offered items cost at the Bazaar. Needs RoyalBazaar.
 show-bazaar-values: false
+
+# Start a new trade log every month (trades-2026-12.log) instead of one trades.log.
+monthly-trade-log: false
+
+# Delete the receipts of finished payments after this many days, at startup. Held
+# payments are never deleted. 0 keeps everything.
+receipts-keep-days: 0
+
+# Keep every completed trade with its real items, for /trade log and /trade view.
+# Changes here need a restart.
+history:
+  enabled: false
+  # Delete older trades at startup. 0 keeps everything.
+  keep-days: 0
+  storage:
+    # sqlite, or mysql to share one history between servers.
+    type: sqlite
+    sqlite-file: history.db
+    mysql:
+      host: localhost
+      port: 3306
+      database: royaltrade
+      username: root
+      password: ""
+      properties: "useSSL=false"
+      pool-size: 3

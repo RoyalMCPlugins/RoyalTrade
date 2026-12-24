@@ -66,6 +66,8 @@ no-economy: "&cNo economy is installed, so coins cannot be traded."
 # Lines in the trade window, with scam-warnings on. The item's real name follows warn-renamed.
 warn-renamed: "&e⚠ Renamed item. This is: &f"
 warn-nothing-back: "&e⚠ You are getting nothing in return."
+# With a coin tax: what the receiver gets out of the coins offered.
+coins-after-tax: "&7After tax: &f{amount}"
 # With show-bazaar-values on: what the offered items cost at the Bazaar.
 bazaar-value: "&7Items at the Bazaar: &f{amount}"
 
@@ -85,6 +87,47 @@ trade-restricted-other: "&cYou can't trade with {player} right now."
 trade-restricted: "&cThis trade can't go ahead right now, so it was cancelled. Your items have been returned."
 # Sent to both players when an offered item became untradeable (an update or reload) before it settled.
 offer-refused: "&cSomething in the trade can no longer be traded, so it was cancelled. Your items have been returned."
+
+# Staff: /trade admin. {id} is the start of a hold's receipt id.
+admin-usage: "&7Usage: &f/trade admin holds&7, &fhold <id>&7, &fresolve <id> <return|deliver|discard> <note>&7, &fowed"
+holds-none: "&7No trades are on hold."
+holds-title: "&e{count} trade(s) on hold. &7/trade admin hold <id> shows one."
+holds-entry: "&f{id} &7{first} and {second}"
+owed-none: "&7Nobody is owed trade items."
+owed-entry: "&f{player} &7is owed {count} stack(s)."
+hold-unknown: "&cNo single hold starts with {id}."
+hold-title: "&eHold &f{id}&e: {first} and {second}"
+# One line per payment. {status} is SUCCESS, REJECTED, or IN_FLIGHT when the result is not known.
+hold-taken: "&7{step}: {amount} taken from {player}: &f{status}"
+hold-paid: "&7{step}: {amount} paid to {player}: &f{status}"
+hold-items: "&7Held from {player}: &f{items}"
+hold-no-items: "&7No items are held."
+hold-delivery: "&eThe items may already have been handed over. Check both inventories first."
+resolve-confirm-return: "&eEach player gets their own items back. No coins are moved, so settle those yourself first. Repeat the command to confirm."
+resolve-confirm-deliver: "&eEach player gets the other's items. No coins are moved, so settle those yourself first. Repeat the command to confirm."
+resolve-confirm-discard: "&cThe held items are deleted, because the players already have them. No coins are moved. Repeat the command to confirm."
+resolved: "&aHold {id} is resolved. Both players can trade again."
+resolve-failed: "&cThe hold could not be closed and stays in place. See the console."
+# Sent to both players of a trade staff resolved.
+hold-over: "&aStaff resolved your trade that was on hold. You can trade again."
+
+# Staff: /trade log and /trade view.
+history-off: "&cThe trade history is off. Turn on history in config.yml and restart."
+history-failed: "&cThe trade history could not be read. See the console."
+history-none: "&7No trades found for {player}."
+history-list: "&eTrades of {player}, page {page}"
+history-entry: "&7{time} &f{first} &7({first_coins}) and &f{second} &7({second_coins}) &8{id}"
+history-open: "&a[View]"
+history-more: "&7There are older trades."
+history-next: "&a[Next page]"
+history-unknown: "&cNo single trade starts with {id}."
+history-in-game: "&cOnly players can open a trade."
+history-title: "&8{first} and {second}"
+history-gave: "&e{player} gave"
+history-coins: "&7Coins: &f{amount}"
+history-copy-hint: "&7Click an item for a copy."
+history-copied: "&aYou got a copy. The original stays with its owner."
+history-copy-no-room: "&cNot enough room in your inventory."
 
 reloaded: "&aRoyalTrade reloaded."
 
