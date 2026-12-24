@@ -11,6 +11,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryType;
+import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
@@ -233,12 +234,29 @@ public final class TradeListener implements Listener {
         Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
     }
 
+    /** Hand back what a player offered before dying; it was owed rather than lost with the death drops. */
+    @EventHandler
+    public void onRespawn(PlayerPostRespawnEvent event) {
+        Player player = event.getPlayer();
+        if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            return;
+        }
+        Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 1L);
+    }
+
     private void deliverPending(Player player) {
         // a quit inside the delay leaves this object dead; a rejoin schedules its own delivery
         if (Bukkit.getPlayer(player.getUniqueId()) != player) {
             return;
         }
+        // a dead player's inventory is wiped or replaced on respawn; the respawn delivers instead
+        if (player.isDead()) {
+            return;
+        }
         int delivered = plugin.escrow().deliver(player);
+        if (delivered > 0) {
+            plugin.skyblockSave().saveNow(player.getUniqueId());
+        }
         if (delivered > 0) {
             plugin.messages().send(player, "returned-items");
         }

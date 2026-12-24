@@ -271,6 +271,10 @@ public final class RoyalTradePlugin extends JavaPlugin {
         return trades;
     }
 
+    public SkyblockSaveHook skyblockSave() {
+        return skyblockSave;
+    }
+
     public EconGuardHook econGuard() {
         return econGuard;
     }

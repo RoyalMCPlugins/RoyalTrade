@@ -60,6 +60,7 @@ class TradeListenerTest {
         when(plugin.trades()).thenReturn(trades);
         when(plugin.gui()).thenReturn(mock(TradeGui.class));
         when(plugin.messages()).thenReturn(mock(MessageManager.class));
+        when(plugin.skyblockSave()).thenReturn(mock(com.mystipixel.royaltrade.hooks.SkyblockSaveHook.class));
         listener = new TradeListener(plugin);
         a = player("a"); b = player("b");
         session = new TradeSession(a, b, 1);
@@ -159,6 +160,41 @@ class TradeListenerTest {
         when(escrow.deliver(a)).thenReturn(1);
         joinDelivery(a, escrow).run();
         verify(escrow).deliver(a);
+        verify(plugin.skyblockSave()).saveNow(a.getUniqueId());
+    }
+    @Test void aPlayerWhoJoinsDeadWaitsForTheirRespawn() {
+        Escrow escrow = mock(Escrow.class);
+        Runnable task = joinDelivery(a, escrow);
+        when(a.isDead()).thenReturn(true);
+        task.run();
+        verify(escrow, never()).deliver(any());
+    }
+    private Runnable respawnDelivery(Player respawned, Escrow escrow) {
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(respawned.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+        listener.onRespawn(new com.destroystokyo.paper.event.player.PlayerPostRespawnEvent(respawned, null,
+                false, false, false, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH));
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).runTaskLater(eq(plugin), task.capture(), eq(1L));
+        return task.getValue();
+    }
+    @Test void anOfferOwedAfterADeathIsHandedBackOnRespawn() {
+        Escrow escrow = mock(Escrow.class);
+        when(escrow.deliver(a)).thenReturn(1);
+        respawnDelivery(a, escrow).run();
+        verify(escrow).deliver(a);
+    }
+    @Test void aRespawnWithNothingOwedSchedulesNothing() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of());
+        BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+        listener.onRespawn(new com.destroystokyo.paper.event.player.PlayerPostRespawnEvent(a, null,
+                false, false, false, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH));
+        verifyNoInteractions(scheduler);
     }
 
     // --- items entering an offer -------------------------------------------------------------
