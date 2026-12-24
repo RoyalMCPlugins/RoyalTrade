@@ -87,7 +87,7 @@ an older version keep working without being rewritten.
 ```
 
 `royaltrade.trade` is given to everyone by default. A player without it can't send or accept trades,
-and nobody can open a trade with them.
+and nobody can open a trade with them. Players you can't see (vanished staff) count as offline.
 
 One command does both halves deliberately. The second player types what the first player typed, so
 there is no separate accept command that could land on a trade they did not mean to join.

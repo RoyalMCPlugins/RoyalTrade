@@ -68,7 +68,8 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
         }
 
         Player target = Bukkit.getPlayerExact(args[0]);
-        if (target == null || !target.isOnline()) {
+        // a vanished player answers like an offline one, so /trade can't be used to find them
+        if (target == null || !target.isOnline() || !player.canSee(target)) {
             plugin.messages().send(player, "no-such-player");
             return true;
         }
@@ -189,7 +190,8 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
                 out.add("claim");
             }
             for (Player online : Bukkit.getOnlinePlayers()) {
-                if (!online.equals(player) && online.getName().toLowerCase().startsWith(prefix)) {
+                if (!online.equals(player) && player.canSee(online)
+                        && online.getName().toLowerCase().startsWith(prefix)) {
                     out.add(online.getName());
                 }
             }

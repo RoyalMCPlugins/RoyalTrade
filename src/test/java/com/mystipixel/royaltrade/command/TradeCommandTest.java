@@ -52,6 +52,22 @@ class TradeCommandTest {
         command.onCommand(sender, null, "trade", new String[]{arg});
     }
 
+    @Test void aVanishedPlayerAnswersLikeAnOfflineOne() {
+        when(sender.canSee(target)).thenReturn(false);
+        run("target");
+        verify(messages).send(sender, "no-such-player");
+        verify(trades, never()).request(any(), any(), anyLong());
+    }
+    @Test void aVanishedPlayerIsNotTabCompleted() {
+        when(sender.canSee(target)).thenReturn(false);
+        Player visible = player("tamer");
+        when(sender.canSee(visible)).thenReturn(true);
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(any())).thenReturn(List.of());
+        bukkit.when(Bukkit::getOnlinePlayers).thenReturn((java.util.Collection) List.of(sender, target, visible));
+        assertEquals(List.of("tamer"), command.onTabComplete(sender, null, "trade", new String[]{"ta"}));
+    }
     @Test void aPlayerWithoutTheTradePermissionCannotTrade() {
         when(sender.hasPermission(TradeCommand.TRADE_PERMISSION)).thenReturn(false);
         run("target");
