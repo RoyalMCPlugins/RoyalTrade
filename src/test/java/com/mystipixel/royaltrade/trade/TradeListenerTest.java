@@ -109,8 +109,13 @@ class TradeListenerTest {
         Consumer<String> callback = askForCoins(mock(TextInput.class), mock(Inventory.class));
         when(a.isOnline()).thenReturn(true);
         when(a.isDead()).thenReturn(true);
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
         callback.accept(null);
         verify(trades).cancel(session);
+        verify(plugin.messages()).send(a, "cancelled-dead");
+        verify(plugin.messages(), never()).send(a, "cancelled");
         verify(a, never()).openInventory(any(Inventory.class));
     }
     @Test void noAnswerAfterTheTradeEndedDoesNothing() throws Exception {

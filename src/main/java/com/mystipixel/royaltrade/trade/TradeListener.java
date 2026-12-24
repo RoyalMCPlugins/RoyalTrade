@@ -404,7 +404,12 @@ public final class TradeListener implements Listener {
             plugin.gui().forget(p);
             if (p.equals(actor)) {
                 if (tellActor) {
-                    plugin.messages().send(p, "cancelled");
+                    // whoever died gets their offer after the respawn, not now
+                    if (p.isDead() && !plugin.escrow().pendingFor(p.getUniqueId()).isEmpty()) {
+                        plugin.messages().send(p, "cancelled-dead");
+                    } else {
+                        plugin.messages().send(p, "cancelled");
+                    }
                 }
             } else {
                 plugin.messages().send(p, "cancelled-by-other",
