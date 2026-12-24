@@ -68,8 +68,10 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
         }
 
         Player target = Bukkit.getPlayerExact(args[0]);
-        // a vanished player answers like an offline one, so /trade can't be used to find them
-        if (target == null || !target.isOnline() || !player.canSee(target)) {
+        // a vanished player answers like an offline one, so /trade can't be used to find them; one who
+        // asked to trade has shown themselves, and can be accepted
+        if (target == null || !target.isOnline() || (!player.canSee(target)
+                && !plugin.trades().hasRequest(player, target, plugin.requestExpiryMillis()))) {
             plugin.messages().send(player, "no-such-player");
             return true;
         }

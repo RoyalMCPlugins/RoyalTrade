@@ -197,11 +197,19 @@ public final class RoyalTradePlugin extends JavaPlugin {
             // one broken trade must not stop the others settling
             try {
                 tickSettling(session, now);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | LinkageError e) {
                 getLogger().log(java.util.logging.Level.SEVERE, "Could not settle trade "
                         + trades.idOf(session) + "; it goes back to the players", e);
                 if (session.state() == TradeSession.State.SETTLING) {
+                    // thrown before anything moved, or commit would have held the trade
                     session.abortSettling();
+                    gui.render(session);
+                    for (TradeSession.Side side : java.util.List.of(session.a(), session.b())) {
+                        Player player = Bukkit.getPlayer(side.playerId());
+                        if (player != null) {
+                            messages.send(player, "economy-error");
+                        }
+                    }
                 }
             }
         }

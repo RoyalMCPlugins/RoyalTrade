@@ -494,7 +494,7 @@ public final class TradeManager {
             unregister(session);
             payments.complete(attempt);
             session.markCompleted();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | LinkageError e) {
             return holdRecovery(session, attempt, e);
         }
 
@@ -537,7 +537,7 @@ public final class TradeManager {
         return false;
     }
 
-    private Failure holdRecovery(TradeSession session, UUID attempt, RuntimeException cause) {
+    private Failure holdRecovery(TradeSession session, UUID attempt, Throwable cause) {
         payments.writeLater(attempt);
         session.markRecovery();
         recoveryPlayers.add(session.a().playerId());

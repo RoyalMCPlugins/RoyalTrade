@@ -39,6 +39,7 @@ class TradeCommandTest {
         trades = mock(TradeManager.class);
         when(plugin.messages()).thenReturn(messages);
         when(plugin.trades()).thenReturn(trades);
+        when(plugin.econGuard()).thenReturn(mock(com.mystipixel.royaltrade.hooks.EconGuardHook.class));
         command = new TradeCommand(plugin);
         sender = player("sender");
         target = player("target");
@@ -57,6 +58,12 @@ class TradeCommandTest {
         run("target");
         verify(messages).send(sender, "no-such-player");
         verify(trades, never()).request(any(), any(), anyLong());
+    }
+    @Test void aVanishedPlayersOwnRequestCanBeAccepted() {
+        when(sender.canSee(target)).thenReturn(false);
+        when(trades.hasRequest(eq(sender), eq(target), anyLong())).thenReturn(true);
+        run("target");
+        verify(messages, never()).send(sender, "no-such-player");
     }
     @Test void aVanishedPlayerIsNotTabCompleted() {
         when(sender.canSee(target)).thenReturn(false);

@@ -175,6 +175,11 @@ class TradeManagerTest {
         assertThrows(IllegalStateException.class, () -> restarted.open(a, b));
         verify(escrow, never()).release(any());
     }
+    @Test void anIncompatibleEconomyIsHeldLikeAnyUnknownOutcome() {
+        when(economy.withdraw(b, 20)).thenThrow(new NoSuchMethodError("withdrawPlayer"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        assertTrue(manager.needsRecovery(a));
+    }
     @Test void thrownProviderOutcomeIsHeldWithoutBlindRefundOrRetry() {
         when(economy.withdraw(a, 10)).thenThrow(new IllegalStateException("unknown outcome"));
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));

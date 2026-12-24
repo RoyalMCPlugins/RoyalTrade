@@ -139,12 +139,14 @@ public final class Escrow {
         return out;
     }
 
-    /** Give a player everything they are owed; what doesn't fit stays owed. Returns stacks handed over. */
+    /** Give a player everything they are owed; what doesn't fit stays owed. Returns how many items moved. */
     public int deliver(Player player) {
         List<ItemStack> owed = pendingFor(player.getUniqueId());
         if (owed.isEmpty()) {
             return 0;
         }
+        // counted before addItem, which lowers the amount of a stack it merges in part
+        int before = count(owed);
         Map<Integer, ItemStack> leftover =
                 player.getInventory().addItem(owed.toArray(new ItemStack[0]));
         // save the inventory before shrinking the debt: a crash in between re-delivers, never loses
@@ -157,7 +159,11 @@ public final class Escrow {
         List<ItemStack> still = new ArrayList<>(leftover.values());
         data.set(PENDING + "." + player.getUniqueId(), still.isEmpty() ? null : still);
         save();
-        return owed.size() - still.size();
+        return before - count(still);
+    }
+
+    private static int count(List<ItemStack> stacks) {
+        return stacks.stream().mapToInt(ItemStack::getAmount).sum();
     }
 
     public Map<UUID, Integer> outstanding() {
