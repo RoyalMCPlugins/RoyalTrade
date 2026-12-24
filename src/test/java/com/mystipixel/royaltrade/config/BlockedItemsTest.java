@@ -49,6 +49,21 @@ class BlockedItemsTest {
         assertFalse(BlockedItems.contains(bundleHolding(mock(ItemStack.class)), isEgg, 0));
         assertFalse(BlockedItems.contains(mock(ItemStack.class), isEgg, 0));
     }
+    @Test void aMalformedItemIdIsIgnoredWithAWarningInsteadOfThrowingOnEveryClick() {
+        List<String> warnings = new java.util.ArrayList<>();
+        java.util.logging.Logger logger = java.util.logging.Logger.getAnonymousLogger();
+        logger.setUseParentHandlers(false);
+        logger.addHandler(new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { warnings.add(r.getMessage()); }
+            @Override public void flush() { }
+            @Override public void close() { }
+        });
+        BlockedItems items = BlockedItems.parse(List.of("Eco Items:blade", "my.plugin/x:blade", "ecoitems:"), logger);
+        assertEquals(3, warnings.size(), warnings.toString());
+        ItemStack withMeta = mock(ItemStack.class);
+        when(withMeta.hasItemMeta()).thenReturn(true);
+        assertEquals(BlockedItems.Match.NONE, assertDoesNotThrow(() -> items.check(withMeta)));
+    }
     @Test void nestingIsBounded() {
         ItemStack deep = egg;
         for (int i = 0; i < 20; i++) {
