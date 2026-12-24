@@ -81,7 +81,9 @@ an older version keep working without being rewritten.
 
 ```
 /trade <player>     Send a request, or accept one already waiting from that player
-/trade reload       Reload config and messages          (royaltrade.admin)
+/trade toggle       Block or allow incoming trade requests
+/trade claim        Take items from a cancelled trade that did not fit at the time
+/trade reload       Reload config and messages                                       (royaltrade.admin)
 ```
 
 One command does both halves deliberately. The second player types what the first player typed, so

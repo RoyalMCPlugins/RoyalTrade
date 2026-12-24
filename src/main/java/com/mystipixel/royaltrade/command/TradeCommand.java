@@ -48,6 +48,12 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             return true;
         }
 
+        // items owed from a cancelled trade belong to the player, so claiming needs no trade permission
+        if (args[0].equalsIgnoreCase("claim")) {
+            com.mystipixel.royaltrade.trade.TradeListener.deliverOwed(plugin, player, true);
+            return true;
+        }
+
         // /trade toggle: a player named "toggle" becomes unreachable by name, as with "reload"
         if (args[0].equalsIgnoreCase("toggle")) {
             boolean nowBlocking = plugin.toggles().toggle(player.getUniqueId());
@@ -168,6 +174,9 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             String prefix = args[0].toLowerCase();
             if ("toggle".startsWith(prefix)) {
                 out.add("toggle");
+            }
+            if ("claim".startsWith(prefix) && !plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+                out.add("claim");
             }
             for (Player online : Bukkit.getOnlinePlayers()) {
                 if (!online.equals(player) && online.getName().toLowerCase().startsWith(prefix)) {

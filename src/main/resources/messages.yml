@@ -51,7 +51,8 @@ coins-set: "&aYour coin offer is now &f{amount}&a."
 no-economy: "&cNo economy is installed, so coins cannot be traded."
 
 returned-items: "&aYou were holding items in a trade when the server stopped. They are back in your inventory."
-returned-partial: "&eSome items from an interrupted trade did not fit. Make room and rejoin."
+returned-partial: "&eSome of your trade items did not fit. Make room, then type &f/trade claim&e."
+claim-nothing: "&7No trade items are waiting for you."
 
 # Sent when EconGuard refuses a trade.
 trade-restricted-self: "&cYour account can't trade right now. Contact staff if you think this is a mistake."
