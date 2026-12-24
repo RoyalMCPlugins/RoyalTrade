@@ -6,6 +6,7 @@ import org.bukkit.inventory.ItemStack;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.DoubleUnaryOperator;
 
 /**
  * One trade between two players. Any change clears both confirmations, confirming is delayed after a
@@ -82,6 +83,15 @@ public final class TradeSession {
     /** The coin tax both players agreed to; a reload doesn't change it for an open trade. */
     public double taxPercent() {
         return taxPercent;
+    }
+
+    /** What is left of {@code coins} for the receiver; {@code round} is the economy's rounding. */
+    public double afterTax(double coins, DoubleUnaryOperator round) {
+        if (taxPercent <= 0 || coins <= 0) {
+            return coins;
+        }
+        double tax = round.applyAsDouble(coins * taxPercent / 100.0);
+        return Math.max(0.0, round.applyAsDouble(coins - tax));
     }
 
     void setTaxPercent(double taxPercent) {

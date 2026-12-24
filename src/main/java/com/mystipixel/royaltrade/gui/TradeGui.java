@@ -129,9 +129,9 @@ public final class TradeGui {
         fill(inv, layout.theirOffer(), warnings ? them.offered().stream().map(this::markRenamed).toList() : them.offered());
 
         place(inv, layout, TradeMenu.MY_COINS, coinState(viewer.coins()),
-                Map.of("amount", economy.format(viewer.coins())), valueLines(viewer));
+                Map.of("amount", economy.format(viewer.coins())), notes(session, viewer));
         place(inv, layout, TradeMenu.THEIR_COINS, coinState(them.coins()),
-                Map.of("amount", economy.format(them.coins())), valueLines(them));
+                Map.of("amount", economy.format(them.coins())), notes(session, them));
 
         boolean settling = session.state() == TradeSession.State.SETTLING;
         long secondsLeft = 0;
@@ -158,10 +158,18 @@ public final class TradeGui {
         place(inv, layout, TradeMenu.CANCEL, TradeMenu.PLAIN, Map.of(), List.of());
     }
 
-    private List<String> valueLines(TradeSession.Side side) {
-        if (!rules.get().bazaarValues()) {
-            return List.of();
+    private List<String> notes(TradeSession session, TradeSession.Side side) {
+        List<String> notes = new ArrayList<>();
+        if (session.taxPercent() > 0 && side.coins() > 0) {
+            notes.add(messages.raw("coins-after-tax").replace("{amount}", economy.format(session.afterTax(side.coins(), economy::round))));
         }
+        if (rules.get().bazaarValues()) {
+            notes.addAll(valueLines(side));
+        }
+        return notes;
+    }
+
+    private List<String> valueLines(TradeSession.Side side) {
         List<ItemStack> items = side.offered();
         Valued known = values.get(side.playerId());
         if (known == null || !known.items().equals(items)) {

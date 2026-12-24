@@ -280,13 +280,14 @@ final class StaffCommand {
             boolean one = args[1].equalsIgnoreCase("hold") || args[1].equalsIgnoreCase("resolve");
             if (args.length == 2) {
                 options = Stream.of("holds", "hold", "resolve", "owed");
-            } else if (args.length == 3 && one) {
+            } else if (args.length == 3 && one && plugin.trades().hasHolds()) {
                 options = plugin.trades().holds().keySet().stream().map(StaffCommand::shortId);
             } else if (args.length == 4 && args[1].equalsIgnoreCase("resolve")) {
                 options = Arrays.stream(Escrow.Held.values()).map(held -> held.name().toLowerCase(Locale.ROOT));
             }
         } else if (args.length == 2 && first.equals("log") && sender.hasPermission(LOG)) {
-            options = Bukkit.getOnlinePlayers().stream().map(Player::getName);
+            options = Bukkit.getOnlinePlayers().stream()
+                    .filter(player -> !(sender instanceof Player viewer) || viewer.canSee(player)).map(Player::getName);
         }
         String typed = args[args.length - 1].toLowerCase(Locale.ROOT);
         return options.filter(option -> option.toLowerCase(Locale.ROOT).startsWith(typed)).toList();

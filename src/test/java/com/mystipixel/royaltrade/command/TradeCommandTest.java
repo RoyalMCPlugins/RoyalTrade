@@ -137,8 +137,10 @@ class TradeCommandTest {
         verify(messages).send(sender, "no-request", Map.of("player", "target"));
         verifyNoMoreInteractions(messages);
     }
+    final com.mystipixel.royaltrade.hooks.SkyblockProfiles profiles = mock(com.mystipixel.royaltrade.hooks.SkyblockProfiles.class);
     private org.bukkit.event.player.PlayerInteractEntityEvent click(boolean enabled) {
         when(plugin.rules()).thenReturn(new com.mystipixel.royaltrade.config.TradeRules(0, 0, 0, enabled, false, false));
+        when(plugin.profiles()).thenReturn(profiles);
         when(sender.isSneaking()).thenReturn(true);
         UUID id = target.getUniqueId();
         bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(target);
@@ -151,6 +153,11 @@ class TradeCommandTest {
         verify(trades, never()).request(any(), any(), anyLong());
         assertTrue(click(true).isCancelled());
         verify(trades).request(eq(sender), eq(target), anyLong());
+    }
+    @Test void sneakClickingIsOffWhenRoyalSkyblockOnlyStopsTheCommand() {
+        when(profiles.onlyStopsCommands()).thenReturn(true);
+        assertFalse(click(true).isCancelled());
+        verify(trades, never()).request(any(), any(), anyLong());
     }
     @Test void claimingNeedsNoTradePermission() {
         when(sender.hasPermission(TradeCommand.TRADE_PERMISSION)).thenReturn(false);

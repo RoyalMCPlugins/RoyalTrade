@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.DoubleSupplier;
 
 /**
@@ -75,7 +76,8 @@ public final class TradeManager {
     private DoubleSupplier taxPercent = () -> 0.0;
     private TradeHistory history;
 
-    private final Map<UUID, TradeSession> byPlayer = new HashMap<>();
+    // placeholders may be asked for on any thread
+    private final Map<UUID, TradeSession> byPlayer = new ConcurrentHashMap<>();
     private final Map<UUID, TradeSession> byId = new HashMap<>();
     private final Map<TradeSession, UUID> ids = new HashMap<>();
     // player -> the escrow write that must be on disk before their data is saved
@@ -121,11 +123,7 @@ public final class TradeManager {
 
     /** What the other player gets out of {@code coins} once the trade's tax is taken. */
     public double afterTax(TradeSession session, double coins) {
-        if (session.taxPercent() <= 0 || coins <= 0) {
-            return coins;
-        }
-        double tax = economy.round(coins * session.taxPercent() / 100.0);
-        return Math.max(0.0, economy.round(coins - tax));
+        return session.afterTax(coins, economy::round);
     }
 
     public TradeSession sessionOf(Player player) {
@@ -344,8 +342,8 @@ public final class TradeManager {
                 scheduleWrite();
             }
         } else {
-            visit.failed = true;
-            if (visit.saving == 0 && !visit.left && escrow.isUnsettled(id) && !visit.retrying) {
+            visit.failed = escrow.isUnsettled(id);      // with nothing at stake there is nothing to wait for
+            if (visit.saving == 0 && !visit.left && visit.failed && !visit.retrying) {
                 visit.retrying = true;
                 scheduler.later(() -> retrySave(visit), SAVE_RETRY_TICKS);
             }
@@ -393,6 +391,7 @@ public final class TradeManager {
             List<ItemStack> carried = new ArrayList<>(Arrays.asList(player.getInventory().getContents()));
             carried.add(player.getItemOnCursor());
             escrow.keepOnly(id, carried);
+            scheduleWrite();
         }
         Visit visit = visitOf(player);
         visit.left = true;
@@ -639,14 +638,16 @@ public final class TradeManager {
             // log and the EconGuard report get their own copies
             List<ItemStack> gaveToA = copies(toA);
             List<ItemStack> gaveToB = copies(toB);
+            // one write moves the items from the trade's record to their new owners', where they stay until
+            // each inventory is saved. It must be on disk before the receipt closes. Each offer leaves the
+            // record as it is given, so a hold in between only has what is still to be given
             give(pa, toA);
+            escrow.handOver(pa.getUniqueId(), gaveToA);
+            escrow.stage(id, Map.of(pb.getUniqueId(), List.of()));
             give(pb, toB);
+            escrow.handOver(pb.getUniqueId(), gaveToB);
             toA = gaveToA;
             toB = gaveToB;
-            // one write moves the items from the trade's record to their new owners', where they stay until
-            // each inventory is saved. It must be on disk before the receipt closes
-            escrow.handOver(pa.getUniqueId(), toA);
-            escrow.handOver(pb.getUniqueId(), toB);
             escrow.release(id);
             escrow.flush();
             unregister(session);
@@ -654,6 +655,7 @@ public final class TradeManager {
             session.markCompleted();
         } catch (RuntimeException | LinkageError e) {
             Failure held = holdRecovery(session, attempt, e);
+            scheduleWrite();
             saveUnsettled(pa);
             saveUnsettled(pb);
             return held;
@@ -662,13 +664,22 @@ public final class TradeManager {
         savePlayer(pb);
 
         // Reporting is after the fact and must never affect the trade.
-        log.record(id, pa, pb, toB, toA, coinsA, coinsB);
-        if (history != null) {
-            history.record(id, pa, pb, toB, toA, coinsA, coinsB);
+        try {
+            log.record(id, pa, pb, toB, toA, coinsA, coinsB);
+            if (history != null) {
+                history.record(id, pa, pb, toB, toA, coinsA, coinsB);
+            }
+            econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
+        } catch (RuntimeException | LinkageError e) {
+            logger.log(java.util.logging.Level.SEVERE, "Trade " + id + " went through but could not be reported", e);
         }
-        econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
         Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, paidToA));
         return Failure.NONE;
+    }
+
+    /** Whether any trade is held, without the disk read of {@link #holds}. */
+    public boolean hasHolds() {
+        return !recoveryPlayers.isEmpty();
     }
 
     /** The trades held for staff, by receipt. */

@@ -107,6 +107,12 @@ public final class SkyblockProfiles implements Listener {
         return announcesProfiles;
     }
 
+    /** A RoyalSkyblock that can only stop a typed {@code /trade}, so trades must not start any other way. */
+    public boolean onlyStopsCommands() {
+        Plugin skyblock = plugin.getServer().getPluginManager().getPlugin(PLUGIN);
+        return featureBlocked == null && skyblock != null;
+    }
+
     /** Whether the player's profile may not take trade items. Also true while the profile is loading. */
     public boolean claimBlocked(Player player) {
         return featureBlocked != null && Boolean.TRUE.equals(ask(featureBlocked, player.getUniqueId(), CLAIM));

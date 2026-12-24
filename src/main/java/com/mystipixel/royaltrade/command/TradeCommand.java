@@ -207,7 +207,7 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
         if (!plugin.rules().clickToTrade() || event.getHand() != EquipmentSlot.HAND || !player.isSneaking()
                 || !(event.getRightClicked() instanceof Player target)
                 || Bukkit.getPlayer(target.getUniqueId()) != target          // an NPC
-                || !player.hasPermission(TRADE_PERMISSION)) {
+                || !player.hasPermission(TRADE_PERMISSION) || plugin.profiles().onlyStopsCommands()) {
             return;
         }
         event.setCancelled(true);

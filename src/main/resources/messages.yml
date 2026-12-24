@@ -66,6 +66,8 @@ no-economy: "&cNo economy is installed, so coins cannot be traded."
 # Lines in the trade window, with scam-warnings on. The item's real name follows warn-renamed.
 warn-renamed: "&e⚠ Renamed item. This is: &f"
 warn-nothing-back: "&e⚠ You are getting nothing in return."
+# With a coin tax: what the receiver gets out of the coins offered.
+coins-after-tax: "&7After tax: &f{amount}"
 # With show-bazaar-values on: what the offered items cost at the Bazaar.
 bazaar-value: "&7Items at the Bazaar: &f{amount}"
 

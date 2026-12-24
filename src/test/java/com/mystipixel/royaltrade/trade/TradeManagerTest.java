@@ -625,4 +625,19 @@ class TradeManagerTest {
         assertEquals(1, manager.holds().size());
         assertTrue(manager.inTrade(a));
     }
+    @Test void aHoldBetweenTheTwoDeliveriesOnlyKeepsWhatIsStillToBeGiven() {
+        when(b.getInventory().addItem(any(ItemStack[].class))).thenThrow(new IllegalStateException("inventory failure"));
+        assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
+        UUID id = manager.idOf(session);
+        verify(escrow).handOver(eq(a.getUniqueId()), any());
+        verify(escrow).stage(id, Map.of(b.getUniqueId(), List.of()));       // B's offer reached A
+        verify(escrow, never()).handOver(eq(b.getUniqueId()), any());
+        verify(escrow, never()).release(any());
+        verify(escrow, atLeastOnce()).saveStaged();
+    }
+    @Test void aReportThatFailsDoesNotFailTheTrade() {
+        doThrow(new IllegalStateException("log")).when(log).record(any(), any(), any(), any(), any(), anyDouble(), anyDouble());
+        assertEquals(TradeManager.Failure.NONE, manager.commit(session));
+        assertTrue(session.finished());
+    }
 }

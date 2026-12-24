@@ -90,12 +90,15 @@ public final class HistoryView implements Listener {
         if (item == null || !(event.getWhoClicked() instanceof Player staff) || !staff.hasPermission(COPY_PERMISSION)) {
             return;
         }
-        if (!staff.getInventory().addItem(item.clone()).isEmpty()) {
+        ItemStack copy = item.clone();
+        int left = staff.getInventory().addItem(item.clone()).values().stream().mapToInt(ItemStack::getAmount).sum();
+        if (left >= copy.getAmount()) {
             messages.send(staff, "history-copy-no-room");
             return;
         }
+        copy.setAmount(copy.getAmount() - left);     // what fitted
         messages.send(staff, "history-copied");
-        logger.info(staff.getName() + " took a copy of " + com.mystipixel.royaltrade.data.TradeLog.describe(List.of(item))
+        logger.info(staff.getName() + " took a copy of " + com.mystipixel.royaltrade.data.TradeLog.describe(List.of(copy))
                 + " from trade " + shown.trade);
     }
 
