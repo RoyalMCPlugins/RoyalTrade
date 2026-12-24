@@ -299,17 +299,18 @@ public final class TradeListener implements Listener {
         }
         plugin.textInput().request(player,
                 List.of(plugin.messages().raw("coins-prompt-title"), plugin.messages().raw("coins-prompt")),
-                typed -> applyCoins(player, typed));
+                typed -> applyCoins(player, session, typed));
     }
 
-    // typed is null when no answer is coming
-    private void applyCoins(Player player, String typed) {
+    // typed is null when no answer is coming; prompted is the trade the prompt was opened for
+    void applyCoins(Player player, TradeSession prompted, String typed) {
         if (typed == null && plugin.textInput().isWaiting(player)) {
             return;                      // a newer coin prompt is up and still needs awaitingCoins
         }
         awaitingCoins.remove(player.getUniqueId());
         TradeSession session = plugin.trades().sessionOf(player);
-        if (session == null) {
+        // a late answer from an older trade's prompt must not touch a newer trade
+        if (session == null || session != prompted) {
             return;
         }
         if (typed == null && !screenFree(player)) {

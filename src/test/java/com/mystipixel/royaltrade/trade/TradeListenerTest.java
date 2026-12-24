@@ -130,6 +130,17 @@ class TradeListenerTest {
         verify(a, never()).openInventory(any(Inventory.class));
     }
 
+    @Test void aLateAnswerFromAnOlderTradesPromptLeavesTheNewTradeAlone() throws Exception {
+        Consumer<String> callback = askForCoins(mock(TextInput.class), mock(Inventory.class));
+        TradeSession newer = new TradeSession(a, b, 2);
+        when(trades.sessionOf(a)).thenReturn(newer);
+        when(a.isOnline()).thenReturn(true);
+        when(a.isDead()).thenReturn(true);             // not screen-free, which used to cancel
+        callback.accept(null);
+        callback.accept("100");
+        verify(trades, never()).cancel(any());
+        verify(trades, never()).persist(any());
+    }
     @Test void aClaimWithNothingWaitingSaysSo() {
         Escrow escrow = mock(Escrow.class);
         when(plugin.escrow()).thenReturn(escrow);
