@@ -130,6 +130,55 @@ class TradeListenerTest {
         verify(a, never()).openInventory(any(Inventory.class));
     }
 
+    @Test void aLateAnswerFromAnOlderTradesPromptLeavesTheNewTradeAlone() throws Exception {
+        Consumer<String> callback = askForCoins(mock(TextInput.class), mock(Inventory.class));
+        TradeSession newer = new TradeSession(a, b, 2);
+        when(trades.sessionOf(a)).thenReturn(newer);
+        when(a.isOnline()).thenReturn(true);
+        when(a.isDead()).thenReturn(true);             // not screen-free, which used to cancel
+        callback.accept(null);
+        callback.accept("100");
+        verify(trades, never()).cancel(any());
+        verify(trades, never()).persist(any());
+    }
+    @Test void aClaimWithNothingWaitingSaysSo() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of());
+        TradeListener.deliverOwed(plugin, a, true);
+        verify(plugin.messages()).send(a, "claim-nothing");
+        verify(escrow, never()).deliver(any());
+    }
+    @Test void aClaimHandsOverWhatIsOwed() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)), List.of());
+        when(escrow.deliver(a)).thenReturn(1);
+        TradeListener.deliverOwed(plugin, a, true);
+        verify(escrow).deliver(a);
+        verify(plugin.messages()).send(a, "returned-items");
+        verify(plugin.messages(), never()).send(a, "returned-partial");
+    }
+    @Test void aCancelThatCouldNotReturnEverythingSaysWhereItWent() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(escrow.pendingFor(b.getUniqueId())).thenReturn(List.of());
+        when(a.isOnline()).thenReturn(true); when(b.isOnline()).thenReturn(true);
+        listener.onClose(closeOf(a, mock(Inventory.class)));
+        verify(trades).cancel(session);
+        verify(plugin.messages()).send(a, "returned-partial");
+        verify(plugin.messages(), never()).send(b, "returned-partial");
+    }
+    @Test void aDeadPlayersHeldItemsWaitForTheRespawnMessage() {
+        Escrow escrow = mock(Escrow.class);
+        when(plugin.escrow()).thenReturn(escrow);
+        when(escrow.pendingFor(a.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));
+        when(a.isOnline()).thenReturn(true); when(a.isDead()).thenReturn(true);
+        TradeListener.noteHeldBack(plugin, a);
+        verify(plugin.messages(), never()).send(a, "returned-partial");
+    }
+
     private Runnable joinDelivery(Player joined, Escrow escrow) {
         when(plugin.escrow()).thenReturn(escrow);
         when(escrow.pendingFor(joined.getUniqueId())).thenReturn(List.of(mock(ItemStack.class)));

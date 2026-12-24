@@ -7,11 +7,13 @@ prefix: "&6Trade &8» &r"
 
 player-only: "&cOnly players can trade."
 usage: "&7Usage: &f/trade <player>"
+no-permission: "&cYou don't have permission to trade."
 no-such-player: "&cThat player is not online."
 cannot-trade-self: "&cYou cannot trade with yourself."
 already-trading: "&cYou are already in a trade."
 # {player} is the other player in every message that has it.
 they-are-trading: "&c{player} is already in a trade."
+they-cannot-trade: "&c{player} can't trade."
 too-far: "&c{player} is too far away."
 different-world: "&c{player} is in another world."
 # {hours} is min-playtime-hours from config.yml.
@@ -51,7 +53,8 @@ coins-set: "&aYour coin offer is now &f{amount}&a."
 no-economy: "&cNo economy is installed, so coins cannot be traded."
 
 returned-items: "&aYou were holding items in a trade when the server stopped. They are back in your inventory."
-returned-partial: "&eSome items from an interrupted trade did not fit. Make room and rejoin."
+returned-partial: "&eSome of your trade items did not fit. Make room, then type &f/trade claim&e."
+claim-nothing: "&7No trade items are waiting for you."
 
 # Sent when EconGuard refuses a trade.
 trade-restricted-self: "&cYour account can't trade right now. Contact staff if you think this is a mistake."
