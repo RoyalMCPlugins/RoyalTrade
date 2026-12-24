@@ -140,6 +140,11 @@ public final class SkyblockProfiles implements Listener, SavedNotes {
     }
 
     @Override
+    public boolean supported() {
+        return readNote != null || !installed();
+    }
+
+    @Override
     public String read(UUID player, String key) {
         if (readNote != null) {
             return ask(readNote, player, key) instanceof String note ? note : null;

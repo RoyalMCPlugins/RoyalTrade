@@ -140,6 +140,7 @@ trade items reach or leave them. A trade completes once the offered items are kn
 inventories; if that takes longer than ten seconds it goes back to the players. Items that were handed over stay on
 record in `escrow.yml` until RoyalSkyblock confirms the save. The profile is saved with a note of the hand-overs it
 has, so after a crash RoyalTrade knows what is still owed. Without RoyalSkyblock the note is in the player's own file.
+When you copy a server to make a second one, leave out `escrow.yml`: each server keeps its own.
 
 Owed items belong to the profile that made the trade and wait until the player is on it. If a profile is gone, or
 staff want to make an exception, `/trade admin release <player>` lets the player collect them on any profile that may

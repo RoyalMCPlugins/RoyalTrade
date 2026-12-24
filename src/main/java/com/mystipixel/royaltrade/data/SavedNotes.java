@@ -21,6 +21,11 @@ public interface SavedNotes {
         }
 
         @Override
+        public boolean supported() {
+            return false;
+        }
+
+        @Override
         public String read(UUID player, String key) {
             return null;
         }
@@ -37,7 +42,10 @@ public interface SavedNotes {
     /** Whether players have more than one inventory on this server. */
     boolean hasProfiles();
 
-    /** The note that belongs to the inventory the player carries: blank if there is none, null if unsupported. */
+    /** Whether notes can be kept here. One that can't be read all the same belongs to an inventory not loaded. */
+    boolean supported();
+
+    /** The note that belongs to the inventory the player carries: blank if there is none, null if it can't be read. */
     String read(UUID player, String key);
 
     /** Changes that note, to be stored by the inventory's next save. False if it was not kept. */

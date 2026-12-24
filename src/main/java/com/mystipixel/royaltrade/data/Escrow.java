@@ -54,8 +54,9 @@ public final class Escrow {
     private static final int VERSION = 2;
     private static final String TRADES = "trades";
     private static final String OWED = "owed";
-    private static final String HANDED = "handed-over";
+    private static final String HANDED = "handed";
     // names used by version 1, which kept plain lists of items
+    private static final String V1_HANDED = "handed-over";
     private static final String V1_TRADES = "escrow";
     private static final String V1_OWED = "pending";
 
@@ -281,14 +282,16 @@ public final class Escrow {
     private int loadRecords(YamlConfiguration data, Set<UUID> heldTrades) {
         Set<UUID> unfinished = new HashSet<>();
         store = data.getString("store", store);
-        for (String section : List.of(HANDED, OWED)) {
-            for (String owner : keys(data, section)) {
-                UUID player = UUID.fromString(owner);
-                add(owed, player, items(data.getList(section + "." + owner, List.of())));
-                if (section.equals(HANDED)) {
-                    unfinished.add(player);
-                }
+        for (String owner : keys(data, OWED)) {
+            add(owed, UUID.fromString(owner), items(data.getList(OWED + "." + owner, List.of())));
+        }
+        for (String owner : keys(data, HANDED)) {
+            UUID player = UUID.fromString(owner);
+            for (Item item : items(data.getList(HANDED + "." + owner, List.of()))) {
+                // with a note, their inventory tells once it is there; until then it may well have the item
+                add(item.noted() ? handed : owed, player, List.of(item));
             }
+            unfinished.add(player);
         }
         for (String id : keys(data, TRADES)) {
             UUID trade = UUID.fromString(id);
@@ -325,11 +328,11 @@ public final class Escrow {
         if (!Files.exists(backup)) {
             Files.copy(file.toPath(), backup);
         }
-        for (String section : List.of(HANDED, V1_OWED)) {
+        for (String section : List.of(V1_HANDED, V1_OWED)) {
             for (String owner : keys(data, section)) {
                 UUID player = UUID.fromString(owner);
                 add(owed, player, plain(data.getList(section + "." + owner, List.of())));
-                if (section.equals(HANDED)) {
+                if (section.equals(V1_HANDED)) {
                     unfinished.add(player);
                 }
             }
@@ -471,6 +474,19 @@ public final class Escrow {
                 } else if (note.out().contains(item.id()) || item.saved()) {
                     nowOwed.add(item);
                 }
+            }
+        }
+        // a held trade the last run could not write down as delivered: this inventory has the items all the same
+        for (Offers offers : trades.values()) {
+            if (offers.profiles.containsKey(player) && Objects.equals(offers.profiles.get(player), profile)) {
+                offers.byOwner.replaceAll((owner, items) -> owner.equals(player) ? items : items.stream()
+                        .filter(item -> {
+                            boolean got = note.in().contains(item.id());
+                            if (got) {
+                                nowHanded.add(item.of(profile, true, next));
+                            }
+                            return !got;
+                        }).toList());
             }
         }
         if (!nowOwed.equals(wasOwed) || !nowHanded.equals(wasHanded)) {
@@ -639,18 +655,20 @@ public final class Escrow {
             return false;
         }
         settle(owner);
-        List<Item> kept = new ArrayList<>();
-        for (Item item : items) {
-            if (player == null || !deliverable(item, owner) || !Inventories.fits(player, List.of(item.stack()))) {
-                kept.add(item);
-                continue;
+        List<Item> kept = new ArrayList<>(items);
+        try {
+            for (Item item : items) {
+                if (player != null && deliverable(item, owner) && Inventories.fits(player, List.of(item.stack()))) {
+                    Inventories.give(player, List.of(item.stack()));
+                    kept.remove(item);
+                    add(handed, owner, List.of(item));
+                }
             }
-            Inventories.give(player, List.of(item.stack()));
-            add(handed, owner, List.of(item));
+        } finally {
+            add(owed, owner, kept);
+            staged = true;
+            writeNote(owner);
         }
-        add(owed, owner, kept);
-        staged = true;
-        writeNote(owner);
         return !kept.isEmpty();
     }
 
@@ -700,9 +718,8 @@ public final class Escrow {
                 UUID other = owner.equals(a) ? b : a;
                 switch (how) {
                     case RETURN -> add(owed, owner, items);
-                    // not noted: the other player may be away, so there is no note to tell about it yet
                     case DELIVER -> add(owed, other, items.stream()
-                            .map(item -> item.of(offers.profiles.get(other), false, next)).toList());
+                            .map(item -> item.of(offers.profiles.get(other), item.noted(), next)).toList());
                     case DISCARD -> { }
                 }
             });
@@ -765,22 +782,20 @@ public final class Escrow {
         UUID id = player.getUniqueId();
         settle(id);
         boolean noting = canNote(id);
-        if (noting && !bind(id)) {
-            return 0;
+        if (noting ? !bind(id) : notes.supported()) {
+            return 0;                            // supported but not there: their profile could not be loaded
         }
-        List<Item> still = new ArrayList<>();
         int moved = 0;
         for (Item item : owed.getOrDefault(id, List.of())) {
             if (!deliverable(item, id) || !Inventories.fits(player, List.of(item.stack()))) {
-                still.add(item);
                 continue;
             }
             Inventories.give(player, List.of(item.stack()));
+            put(owed, id, owed.get(id).stream().filter(other -> other != item).toList());
             add(handed, id, List.of(noting || !item.noted() ? item : item.of(item.profile(), false, next)));
             moved += item.stack().getAmount();
         }
         if (moved > 0) {
-            put(owed, id, still);
             writeNote(id);
             save();
         }
@@ -802,6 +817,7 @@ public final class Escrow {
             flush();
             return true;
         } catch (RuntimeException e) {
+            put(owed, player, all);              // or the next try would take it for written
             logger.log(Level.WARNING, "Could not write escrow.yml; what " + player + " is owed waits", e);
             return false;
         }
@@ -876,9 +892,11 @@ public final class Escrow {
         return true;
     }
 
-    /** How many hand-overs to this player wait for a save. */
+    /** How many hand-overs to this player, on this profile, wait for a save. */
     public int unsettled(UUID player) {
-        return handed.getOrDefault(player, List.of()).size();
+        UUID profile = notes.profile(player);
+        return (int) handed.getOrDefault(player, List.of()).stream()
+                .filter(item -> !item.noted() || onNote(item, profile)).count();
     }
 
     /** Whether a hand-over without a note waits for its save, so the player must not change inventory yet. */

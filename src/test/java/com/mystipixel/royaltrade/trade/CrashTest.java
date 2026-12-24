@@ -150,6 +150,10 @@ class CrashTest {
             return true;
         }
 
+        @Override public boolean supported() {
+            return true;
+        }
+
         @Override public String read(UUID player, String key) {
             return online[index(player)] == null ? null : note[index(player)];
         }

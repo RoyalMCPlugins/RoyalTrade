@@ -307,6 +307,8 @@ public final class TradeListener implements Listener {
                     .collect(Collectors.joining(", "));
             if (!known.isEmpty()) {
                 plugin.messages().send(player, "claim-other-profile", Map.of("profile", known));
+            } else if (claimed && names.isEmpty()) {
+                plugin.messages().send(player, "claim-other-profile", Map.of("profile", "?"));   // could not be read
             } else if (claimed) {
                 plugin.messages().send(player, "claim-profile-gone");
             }

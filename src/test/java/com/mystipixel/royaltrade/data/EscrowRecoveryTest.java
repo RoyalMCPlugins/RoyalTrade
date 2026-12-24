@@ -196,11 +196,13 @@ class EscrowRecoveryTest {
     // one player whose profile and note the test sets
     private static final class Profiles implements SavedNotes {
         UUID on = UUID.randomUUID();
-        final Map<UUID, String> notes = new HashMap<>();
+        final Map<String, String> notes = new HashMap<>();
+        String note(UUID player) { return notes.get(on + "/" + player); }
         @Override public UUID profile(UUID player) { return on; }
         @Override public boolean hasProfiles() { return true; }
-        @Override public String read(UUID player, String key) { return notes.getOrDefault(on, ""); }
-        @Override public boolean write(UUID player, String key, String note) { notes.put(on, note); return true; }
+        @Override public boolean supported() { return true; }
+        @Override public String read(UUID player, String key) { return notes.getOrDefault(on + "/" + player, ""); }
+        @Override public boolean write(UUID player, String key, String note) { notes.put(on + "/" + player, note); return true; }
     }
     @Test void owedItemsWaitForTheirProfile() throws Exception {
         Profiles profiles = new Profiles();
@@ -239,28 +241,73 @@ class EscrowRecoveryTest {
         store.load(Set.of());
         UUID owner = UUID.randomUUID(), trade = UUID.randomUUID();
         store.stage(trade, Map.of(owner, List.of(stack(3))));
-        String offered = profiles.notes.get(profiles.on);
+        String offered = profiles.note(owner);
         assertTrue(offered.matches("in=;out=\\w+"), offered);
         assertTrue(store.awaitsSave(trade));
         store.saved(owner, store.unsaved(owner), true);
         assertFalse(store.awaitsSave(trade));
-        assertEquals(offered, profiles.notes.get(profiles.on));
+        assertEquals(offered, profiles.note(owner));
         store.flush();                                       // staged, not submitted: the file still lacks it
         store.stage(trade, Map.of(owner, List.of(stack(3))));
-        assertEquals(offered, profiles.notes.get(profiles.on));
+        assertEquals(offered, profiles.note(owner));
         store.saveStaged();
         store.flush();
         store.stage(trade, Map.of(owner, List.of(stack(3))));
-        assertEquals("", profiles.notes.get(profiles.on));
+        assertEquals("", profiles.note(owner));
     }
     @Test void leavingWithoutAnotherProfilesItemsKeepsTheirRecord() throws Exception {
         Profiles profiles = new Profiles();
         Escrow store = open(profiles);
         UUID owner = UUID.randomUUID();
         inAndOut(store, owner, stack(3));
+        UUID first = profiles.on;
         profiles.on = UUID.randomUUID();
         store.entered(owner);
+        assertEquals(0, store.unsettled(owner));
         store.leaving(owner, List.of());
+        profiles.on = first;
         assertEquals(1, store.unsettled(owner));
+    }
+
+    private Escrow restarted(SavedNotes notes, FakeItems.FakeDisk disk, Set<UUID> held) throws Exception {
+        Path folder = Files.createDirectories(root.resolve("again" + UUID.randomUUID()));
+        Files.writeString(folder.resolve("escrow.yml"), disk.snapshots.getLast());
+        Escrow store = FakeItems.escrow(folder, notes, new FakeItems.FakeDisk());
+        store.load(held);
+        return store;
+    }
+    @Test void staffCannotFreeAnItemThatMayBeInTheProfileAlready() throws Exception {
+        Profiles profiles = new Profiles();
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), profiles, disk);
+        store.load(Set.of());
+        UUID owner = UUID.randomUUID();
+        inAndOut(store, owner, stack(3));                    // the profile is saved with it, but we never hear of it
+        UUID first = profiles.on;
+        store = restarted(profiles, disk, Set.of());
+        profiles.on = UUID.randomUUID();
+        store.entered(owner);
+        assertEquals(0, store.freeFromProfile(owner));
+        assertEquals(List.of(), store.pendingFor(owner));
+        profiles.on = first;
+        store.entered(owner);
+        assertEquals(List.of(), store.pendingFor(owner));
+    }
+    @Test void aHeldTradesItemIsNotDeliveredTwice() throws Exception {
+        for (boolean joinsFirst : new boolean[]{true, false}) {
+            Profiles profiles = new Profiles();
+            var disk = new FakeItems.FakeDisk();
+            Escrow store = FakeItems.escrow(Files.createDirectories(root.resolve("data" + joinsFirst)), profiles, disk);
+            store.load(Set.of());
+            UUID a = UUID.randomUUID(), b = UUID.randomUUID(), trade = UUID.randomUUID();
+            store.stage(trade, Map.of(a, List.of(stack(3)), b, List.of()));
+            store.saveStaged();
+            store.handOver(trade, a, b);                     // never reaches the disk, though b is saved with it
+            store = restarted(profiles, disk, Set.of(trade));
+            if (joinsFirst) store.entered(b);
+            store.settleHeld(trade, a, b, Escrow.Held.DELIVER);
+            store.entered(b);
+            assertEquals(List.of(), store.pendingFor(b));
+        }
     }
 }
