@@ -44,7 +44,7 @@ public final class BazaarPrices {
                     total += Math.max(0, price);
                 }
             }
-            return total;
+            return Math.round(total * 100) / 100.0;      // an estimate, so no long tail of decimals
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             if (!warned) {
                 warned = true;
