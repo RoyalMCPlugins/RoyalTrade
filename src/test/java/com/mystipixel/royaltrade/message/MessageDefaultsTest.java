@@ -1,5 +1,7 @@
 package com.mystipixel.royaltrade.message;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royaltrade.util.Bundled;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.Test;
@@ -111,22 +113,22 @@ class MessageDefaultsTest {
     }
 
     @Test
-    void aFreshServerGetsTheBundledFile(@TempDir Path dir) throws IOException {
-        MessageManager messages = new MessageManager(dir.toFile(), Logger.getAnonymousLogger());
+    void aFreshServerGetsTheBundledFile(@TempDir Path dir) throws Exception {
+        MessageManager messages = messages(dir);
         assertEquals(resource("messages.yml"), Files.readString(dir.resolve("messages.yml")));
         assertEquals("&aTrade complete.", messages.raw("completed"));
         assertEquals("no-such-key", messages.raw("no-such-key"));
     }
 
     @Test
-    void anOlderFileFallsBackToTheBundledTextWithoutBeingRewritten(@TempDir Path dir) throws IOException {
+    void anOlderFileFallsBackToTheBundledTextWithoutBeingRewritten(@TempDir Path dir) throws Exception {
         String old = """
                 completed: "&bDone!"
                 locked: ""
                 coins-prompt: "&7Type an amount on the sign, or leave it blank to keep the current offer."
                 """;
         Files.writeString(dir.resolve("messages.yml"), old);
-        MessageManager messages = new MessageManager(dir.toFile(), Logger.getAnonymousLogger());
+        MessageManager messages = messages(dir);
 
         assertEquals("&bDone!", messages.raw("completed"));
         assertEquals("", messages.raw("locked"));
@@ -137,10 +139,17 @@ class MessageDefaultsTest {
     }
 
     @Test
-    void aCustomisedCoinPromptIsKept(@TempDir Path dir) throws IOException {
+    void aCustomisedCoinPromptIsKept(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve("messages.yml"), "coins-prompt: \"&7Type an amount on the sign.\"\n");
-        MessageManager messages = new MessageManager(dir.toFile(), Logger.getAnonymousLogger());
+        MessageManager messages = messages(dir);
         assertEquals("&7Type an amount on the sign.", messages.raw("coins-prompt"));
+    }
+
+    private static MessageManager messages(Path dir) throws BadYamlException {
+        ConfigFile file = ConfigFile.of(dir.toFile(), "messages.yml",
+                MessageDefaultsTest.class.getClassLoader()::getResourceAsStream, Logger.getAnonymousLogger()).build();
+        file.load();
+        return new MessageManager(file);
     }
 
     // YAML keeps only the last of two equal keys, silently dropping the first

@@ -75,6 +75,11 @@ All chat text is in `messages.yml`, and the trade window's title, layout, items 
 `gui/trade.yml`. A key missing from either file uses the default shipped in the jar, so files from
 an older version keep working without being rewritten.
 
+A `config.yml` that isn't valid YAML stops the plugin at startup, because starting without your blocked
+items and limits would be worse. The log names the line. A broken `messages.yml` or `gui/trade.yml` is
+reported and the built-in version is used. On `/trade reload` a broken file keeps its last good values
+and you are told which one it is.
+
 ---
 
 ## Commands

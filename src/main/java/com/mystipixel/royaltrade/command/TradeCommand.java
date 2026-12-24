@@ -37,8 +37,9 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 1 && args[0].equalsIgnoreCase("reload")
                 && sender.hasPermission("royaltrade.admin")) {
-            plugin.reload();
-            plugin.messages().send(sender, "reloaded");
+            if (plugin.reload(sender)) {
+                plugin.messages().send(sender, "reloaded");
+            }
             return true;
         }
         if (!(sender instanceof Player player)) {
