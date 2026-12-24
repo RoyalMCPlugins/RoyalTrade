@@ -71,11 +71,21 @@ public final class TradeSession {
     private State state = State.ACTIVE;
     private long settlingSince;
     private long changedAt;
+    private double taxPercent;
 
     public TradeSession(Player first, Player second, long now) {
         this.a = new Side(first);
         this.b = new Side(second);
         this.createdAt = now;
+    }
+
+    /** The coin tax both players agreed to; a reload doesn't change it for an open trade. */
+    public double taxPercent() {
+        return taxPercent;
+    }
+
+    void setTaxPercent(double taxPercent) {
+        this.taxPercent = taxPercent;
     }
 
     public State state() {

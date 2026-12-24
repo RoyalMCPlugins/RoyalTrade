@@ -249,6 +249,39 @@ class SettlementJournalTest {
                 List.of("debit-a", "debit-b", "credit-a", "credit-b", "reverse-a", "refund-a", "refund-b"));
     }
 
+    private void taxed(double percent) {
+        session.setTaxPercent(percent);
+        when(economy.round(anyDouble())).thenAnswer(call -> Math.round(call.<Double>getArgument(0) * 100) / 100.0);
+    }
+
+    @Test void aTaxIsTakenFromWhatTheReceiverGets() throws IOException {
+        pays(true, true, true, true, true);
+        taxed(5);
+        assertEquals(TradeManager.Failure.NONE, settle(10, 20));
+        verify(economy).withdraw(a, 10);
+        verify(economy).withdraw(b, 20);
+        verify(economy).deposit(a, 19);
+        verify(economy).deposit(b, 9.5);
+        assertEveryCrashPointClaimsNoMoreThanTheProviderDid(List.of("debit-a", "debit-b", "credit-a", "credit-b"));
+    }
+
+    @Test void aRefusedCreditTakesBackOnlyWhatWasPaidAfterTax() {
+        pays(true, true, true, false, true);
+        taxed(5);
+        assertEquals(TradeManager.Failure.ECONOMY_ERROR, settle(10, 20));
+        verify(economy).withdraw(a, 19);
+        verify(economy).deposit(a, 10);         // the offers come back whole
+        verify(economy).deposit(b, 20);
+        assertTrue(journal.pending().isEmpty());
+    }
+
+    @Test void aFullTaxPaysNobody() {
+        pays(true, true, true, true, true);
+        taxed(100);
+        assertEquals(TradeManager.Failure.NONE, settle(10, 20));
+        verify(economy, never()).deposit(any(), anyDouble());
+    }
+
     @Test void aHeldTradeClaimsNoMoreThanTheProviderDidAtAnyCrashPoint() throws IOException {
         pays(true, true, true, false, true, false, true);
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, settle(10, 20));

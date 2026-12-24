@@ -44,3 +44,24 @@ untradeable-pdc-keys:
 # Refuse trades involving an account with less than this much playtime, in hours.
 # Makes throwaway alts cost something, but also blocks new players. 0 disables.
 min-playtime-hours: 0
+
+# The most coins one player can offer in a trade. 0 is no limit.
+max-coins-per-trade: 0
+
+# A lower limit when either player's account is young by EconGuard's rule. Needs
+# EconGuard. 0 is no extra limit.
+max-coins-young-account: 0
+
+# Percentage of traded coins that is removed from the economy. The receiver gets
+# the rest, and both players are told when coins are offered. 0 is no tax.
+coin-tax-percent: 0
+
+# Sneak and right-click a player to ask them to trade, or to accept their request.
+shift-right-click-to-trade: false
+
+# Mark renamed items in the other player's offer with what they really are, and
+# warn a player who gets nothing in return.
+scam-warnings: false
+
+# Show what the offered items cost at the Bazaar. Needs RoyalBazaar.
+show-bazaar-values: false

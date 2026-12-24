@@ -40,6 +40,11 @@ public final class EconomyHook {
         return amount <= 0 || (isPresent() || seen) && vault.deposit(player, amount);
     }
 
+    /** The amount in the digits the economy keeps, so what is shown is what is charged. */
+    public double round(double amount) {
+        return vault.round(amount);
+    }
+
     public String format(double amount) {
         return vault.format(amount);
     }

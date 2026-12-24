@@ -5,11 +5,13 @@ import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royalcommon.util.Startup;
 import com.mystipixel.royaltrade.command.TradeCommand;
+import com.mystipixel.royaltrade.config.TradeRules;
 import com.mystipixel.royaltrade.data.Escrow;
 import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.gui.TextInput;
 import com.mystipixel.royaltrade.gui.TradeGui;
 import com.mystipixel.royaltrade.gui.TradeMenu;
+import com.mystipixel.royaltrade.hooks.BazaarPrices;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
 import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
@@ -58,6 +60,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
     private double maxDistance;
     private boolean sameWorldOnly;
     private double minPlaytimeHours;
+    private TradeRules rules;
 
     @Override
     public void onEnable() {
@@ -117,7 +120,8 @@ public final class RoyalTradePlugin extends JavaPlugin {
         trades.refuseItems(stack -> blockedItems.check(stack)
                 != com.mystipixel.royaltrade.config.BlockedItems.Match.NONE);
         gui = new TradeGui(economy, this::settleMillis, this::confirmDelayMillis,
-                TradeMenu.load(menuFile, getLogger()));
+                TradeMenu.load(menuFile, getLogger()), this::rules, messages, new BazaarPrices(getLogger()));
+        trades.taxPercent(() -> rules.taxPercent());
         textInput = new TextInput(this, messages);
 
         TradeCommand command = new TradeCommand(this);
@@ -214,6 +218,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         requestCooldownMillis = Math.max(0L, getConfig().getLong("request-cooldown-seconds", 5L)) * 1000L;
         maxDistance = getConfig().getDouble("max-distance", -1.0);
         sameWorldOnly = getConfig().getBoolean("same-world-only", true);
+        rules = TradeRules.from(getConfig());
         minPlaytimeHours = getConfig().getDouble("min-playtime-hours", 0.0);
     }
 
@@ -398,6 +403,10 @@ public final class RoyalTradePlugin extends JavaPlugin {
 
     public com.mystipixel.royaltrade.config.BlockedItems blockedItems() {
         return blockedItems;
+    }
+
+    public TradeRules rules() {
+        return rules;
     }
 
     public long settleMillis() {

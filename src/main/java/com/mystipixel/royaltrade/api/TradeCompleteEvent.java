@@ -59,6 +59,7 @@ public final class TradeCompleteEvent extends Event {
         return coinsGiven;
     }
 
+    /** What {@link #getPlayer} was paid, after the server's coin tax if it has one. */
     public double getCoinsReceived() {
         return coinsReceived;
     }
