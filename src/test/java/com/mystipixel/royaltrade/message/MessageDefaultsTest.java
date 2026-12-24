@@ -110,7 +110,7 @@ class MessageDefaultsTest {
                 + "do not repeat the trade.", shipped.getString("payment-recovery"));
         assertEquals("&7Leave it blank to keep the current offer.", shipped.getString("coins-prompt"));
         assertEquals("&aDone", shipped.getString("input.confirm"));
-        assertEquals(101, shipped.getKeys(true).stream().filter(shipped::isString).count());
+        assertEquals(106, shipped.getKeys(true).stream().filter(shipped::isString).count());
     }
 
     @Test

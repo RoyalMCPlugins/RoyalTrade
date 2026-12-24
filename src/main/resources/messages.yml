@@ -75,6 +75,9 @@ returned-items: "&aYour items from a trade that didn't finish are back in your i
 returned-partial: "&eSome of your trade items did not fit. Make room, then type &f/trade claim&e."
 # On a RoyalSkyblock profile that may not trade, such as Ironman.
 claim-blocked: "&eYou can't take trade items on this profile. They keep waiting: switch profile, then type &f/trade claim&e."
+# Trade items stay with the RoyalSkyblock profile that made the trade. {profile} is its name, or several.
+claim-other-profile: "&eTrade items are waiting on your profile &f{profile}&e. Switch to it to get them."
+claim-profile-gone: "&eYour waiting trade items belong to a profile you no longer have. Ask staff for help."
 # Shown when a RoyalSkyblock profile change has to wait for a trade's items to be saved.
 still-saving: "&cYour trade items are still being saved. Try again in a moment."
 # While RoyalSkyblock is installed but not running.
@@ -84,17 +87,21 @@ claim-nothing: "&7No trade items are waiting for you."
 # Sent when EconGuard refuses a trade.
 trade-restricted-self: "&cYour account can't trade right now. Contact staff if you think this is a mistake."
 trade-restricted-other: "&cYou can't trade with {player} right now."
+# The offered items could not be saved in time. The trade stays open.
+offer-not-saved: "&cThe server is still saving the offered items, so the trade did not go through. Try again in a moment."
 trade-restricted: "&cThis trade can't go ahead right now, so it was cancelled. Your items have been returned."
 # Sent to both players when an offered item became untradeable (an update or reload) before it settled.
 offer-refused: "&cSomething in the trade can no longer be traded, so it was cancelled. Your items have been returned."
 
 # Staff: /trade admin. {id} is the start of a hold's receipt id.
-admin-usage: "&7Usage: &f/trade admin holds&7, &fhold <id>&7, &fresolve <id> <return|deliver|discard> <note>&7, &fowed"
+admin-usage: "&7Usage: &f/trade admin holds&7, &fhold <id>&7, &fresolve <id> <return|deliver|discard> <note>&7, &fowed&7, &frelease <player>"
 holds-none: "&7No trades are on hold."
 holds-title: "&e{count} trade(s) on hold. &7/trade admin hold <id> shows one."
 holds-entry: "&f{id} &7{first} and {second}"
 owed-none: "&7Nobody is owed trade items."
 owed-entry: "&f{player} &7is owed {count} stack(s)."
+released: "&a{player} can now collect {count} stack(s) on any profile that may trade."
+release-none: "&7{player} has no items waiting on another profile."
 hold-unknown: "&cNo single hold starts with {id}."
 hold-title: "&eHold &f{id}&e: {first} and {second}"
 # One line per payment. {status} is SUCCESS, REJECTED, or IN_FLIGHT when the result is not known.

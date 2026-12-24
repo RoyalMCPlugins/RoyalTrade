@@ -47,6 +47,9 @@ public final class RoyalTradePlugin extends JavaPlugin {
     // names this plugin's bStats project, so it is fixed rather than configurable
     private static final int BSTATS_PLUGIN_ID = 33890;
 
+    // how much longer than the settle time a trade waits for its items to be saved; normally none
+    private static final long SAVE_WAIT_MILLIS = 10_000L;
+
     private ConfigFile config;
     private ConfigFile messagesFile;
     private ConfigFile menuFile;
@@ -95,11 +98,12 @@ public final class RoyalTradePlugin extends JavaPlugin {
 
         messages = new MessageManager(messagesFile);
         economy = new EconomyHook(this);
+        profiles = new SkyblockProfiles(this);
         escrow = new Escrow(getDataFolder(), getLogger(), task -> {
             if (isEnabled()) {
                 getServer().getScheduler().runTask(this, task);
             }
-        });
+        }, profiles);
         log = new TradeLog(getDataFolder(), () -> monthlyLog, getLogger());
         toggles = new com.mystipixel.royaltrade.data.TradeToggles(getDataFolder(), getLogger());
 
@@ -122,7 +126,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         }
         if (recovered > 0) {
             getLogger().warning(recovered + " player(s) had items escrowed when the server last "
-                    + "stopped. They will be returned on their next join.");
+                    + "stopped. What is not in their saved inventory is returned on their next join.");
         }
 
         econGuard = new EconGuardHook(getLogger());
@@ -152,7 +156,8 @@ public final class RoyalTradePlugin extends JavaPlugin {
         getServer().getPluginManager().registerEvents(command, this);
         TradeListener listener = new TradeListener(this);
         getServer().getPluginManager().registerEvents(listener, this);
-        profiles = new SkyblockProfiles(this, new SkyblockProfiles.Handler() {
+        getServer().getPluginManager().registerEvents(profiles, this);
+        profiles.connect(new SkyblockProfiles.Handler() {
             @Override
             public String leaving(Player player, boolean forced) {
                 return listener.leaveProfile(player, forced);
@@ -163,8 +168,6 @@ public final class RoyalTradePlugin extends JavaPlugin {
                 listener.enterProfile(player);
             }
         });
-        getServer().getPluginManager().registerEvents(profiles, this);
-        profiles.connect();
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             new TradePlaceholders(this).register();
         }
@@ -373,6 +376,10 @@ public final class RoyalTradePlugin extends JavaPlugin {
             if (b != null) messages.send(b, "payment-recovery");
             return;
         }
+        if (failure == TradeManager.Failure.NOT_SAVED && now - session.settlingSince() < settleMillis + SAVE_WAIT_MILLIS) {
+            gui.render(session);
+            return;
+        }
         if (session.finished()) {
             return;                              // another plugin ended it at the last moment
         }
@@ -381,6 +388,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
             case INSUFFICIENT_FUNDS -> "not-enough-money";
             case NO_INVENTORY_SPACE -> "full-inventory";
             case ECONOMY_ERROR -> "economy-error";
+            case NOT_SAVED -> "offer-not-saved";
             case OFFLINE -> "other-left";
             case RESTRICTED -> "trade-restricted";
             case REFUSED_ITEM -> "offer-refused";
