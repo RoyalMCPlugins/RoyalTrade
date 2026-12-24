@@ -137,8 +137,18 @@ public final class RoyalTradePlugin extends JavaPlugin {
         if (textInput != null) {
             textInput.shutdown();
         }
-        // cancel open trades so escrow is returned or queued, not left only in memory
+        // empty and close every trade window before escrow goes back: once this plugin's listeners are
+        // gone nothing cancels clicks, so a window left open would let both players take the copies it
+        // shows. Paper skips this plugin's listeners during onDisable, so the cancel below does the work
         for (TradeSession session : trades == null ? java.util.List.<TradeSession>of() : trades.active()) {
+            Player a = Bukkit.getPlayer(session.a().playerId());
+            Player b = Bukkit.getPlayer(session.b().playerId());
+            // both emptied before either closes, so neither window ever shows a live copy
+            clearTradeWindow(a);
+            clearTradeWindow(b);
+            closeTradeWindow(a);
+            closeTradeWindow(b);
+            // cancel open trades so escrow is returned or queued, not left only in memory
             trades.cancel(session);
         }
         if (escrow != null) {
@@ -244,6 +254,24 @@ public final class RoyalTradePlugin extends JavaPlugin {
         }
     }
 
+    private void clearTradeWindow(Player player) {
+        org.bukkit.inventory.Inventory view = player == null || gui == null ? null : gui.viewOf(player);
+        if (view != null) {
+            view.clear();
+        }
+    }
+
+    private void closeTradeWindow(Player player) {
+        if (player == null || gui == null) {
+            return;
+        }
+        org.bukkit.inventory.Inventory view = gui.viewOf(player);
+        if (view != null && view.equals(player.getOpenInventory().getTopInventory())) {
+            player.closeInventory();
+        }
+        gui.forget(player);
+    }
+
     private void closeBoth(Player a, Player b) {
         if (a != null) {
             gui.forget(a);
@@ -269,6 +297,10 @@ public final class RoyalTradePlugin extends JavaPlugin {
 
     public TradeManager trades() {
         return trades;
+    }
+
+    public SkyblockSaveHook skyblockSave() {
+        return skyblockSave;
     }
 
     public EconGuardHook econGuard() {

@@ -204,7 +204,7 @@ public final class TradeManager {
     // only called once escrow is fully on disk, so any save still owed is safe now
     private void saveIfDue(UUID player) {
         if (savesDue.remove(player) != null) {
-            saveInventory(Bukkit.getPlayer(player));
+            saveWithProfile(Bukkit.getPlayer(player));
         }
     }
 
@@ -235,7 +235,7 @@ public final class TradeManager {
             if (due.getValue() > durable || staged.contains(due.getKey())) {
                 return false;
             }
-            saveInventory(Bukkit.getPlayer(due.getKey()));
+            saveWithProfile(Bukkit.getPlayer(due.getKey()));
             saved.add(due.getKey());
             return true;
         });
@@ -269,9 +269,19 @@ public final class TradeManager {
         }
     }
 
+    // under RoyalSkyblock the vanilla file is replaced by the profile row on join, so the row must follow
+    // every change escrow relies on too. Its save is asynchronous and folded to one a second, which
+    // narrows the crash window to about that; settlement itself saves the profiles once the receipt closes
+    private void saveWithProfile(Player player) {
+        saveInventory(player);
+        if (player != null && player.isOnline()) {
+            skyblockSave.saveNow(player.getUniqueId());
+        }
+    }
+
     private void saveInventories(TradeSession session) {
-        saveInventory(Bukkit.getPlayer(session.a().playerId()));
-        saveInventory(Bukkit.getPlayer(session.b().playerId()));
+        saveWithProfile(Bukkit.getPlayer(session.a().playerId()));
+        saveWithProfile(Bukkit.getPlayer(session.b().playerId()));
     }
 
     private void forget(TradeSession session) {
@@ -360,7 +370,10 @@ public final class TradeManager {
             return;
         }
         Player player = Bukkit.getPlayer(side.playerId());
-        if (player == null || !player.isOnline()) {
+        // a player who dies with the window open gets the close during death handling, after the drops
+        // were chosen and before the inventory is wiped, so anything added now would vanish. Owe it and
+        // hand it over on respawn instead
+        if (player == null || !player.isOnline() || player.isDead()) {
             escrow.queue(side.playerId(), items);
             return;
         }
@@ -382,7 +395,8 @@ public final class TradeManager {
 
         Player pa = Bukkit.getPlayer(session.a().playerId());
         Player pb = Bukkit.getPlayer(session.b().playerId());
-        if (pa == null || pb == null || !pa.isOnline() || !pb.isOnline()) {
+        // a dead player's inventory is about to be wiped, so nothing may be delivered into it
+        if (pa == null || pb == null || !pa.isOnline() || !pb.isOnline() || pa.isDead() || pb.isDead()) {
             return Failure.OFFLINE;
         }
 

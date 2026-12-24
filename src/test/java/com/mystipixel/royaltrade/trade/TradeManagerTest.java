@@ -79,7 +79,7 @@ class TradeManagerTest {
         verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
         verifyNoInteractions(log);
         verify(guard, never()).trade(any(), any(), anyDouble(), anyDouble(), anyList(), anyList());
-        verifyNoInteractions(skyblock);
+        verify(skyblock, never()).saveNow(a.getUniqueId(), b.getUniqueId());
     }
     @Test void failedRefundCannotBeRetriedAsANewChargeOrCancelledForItems() {
         when(economy.withdraw(b, 20)).thenReturn(false);
@@ -101,19 +101,20 @@ class TradeManagerTest {
         verify(b.getInventory()).addItem(any(ItemStack[].class));
     }
     @Test void settledTradeSavesBothSkyblockProfilesAfterTheReceiptCloses() {
+        UUID ida = a.getUniqueId(), idb = b.getUniqueId();
         doAnswer(call -> {
             assertEquals(TradeSession.State.COMPLETED, session.state());
             assertTrue(journal.pending().isEmpty(), "profile saved while the receipt was still open");
             verify(b.getInventory()).addItem(any(ItemStack[].class));
             return null;
-        }).when(skyblock).saveNow(any(UUID[].class));
+        }).when(skyblock).saveNow(ida, idb);
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
         verify(skyblock).saveNow(a.getUniqueId(), b.getUniqueId());
     }
     @Test void heldTradeDoesNotSaveSkyblockProfiles() {
         when(economy.deposit(b, 10)).thenReturn(false);
         assertEquals(TradeManager.Failure.RECOVERY_REQUIRED, manager.commit(session));
-        verifyNoInteractions(skyblock);
+        verify(skyblock, never()).saveNow(a.getUniqueId(), b.getUniqueId());
     }
     @Test void successfulRefundAllowsFreshAttemptWithoutDoubleCharging() {
         when(economy.withdraw(b, 20)).thenReturn(false, true);
@@ -316,6 +317,28 @@ class TradeManagerTest {
         order.verify(a).saveData();
         order.verify(escrow).release(any());
     }
+    @Test void aPlayerWhoDiedWithTheWindowOpenIsOwedTheirOfferInsteadOfLosingIt() {
+        when(a.isDead()).thenReturn(true);
+        manager.cancel(session);
+        verify(a.getInventory(), never()).addItem(any(ItemStack[].class));
+        verify(escrow).queue(eq(a.getUniqueId()), argThat(items -> items.size() == 1));
+        InOrder order = inOrder(escrow);
+        order.verify(escrow).queue(eq(a.getUniqueId()), any());
+        order.verify(escrow).release(any());
+    }
+    @Test void aDeadPlayerStopsSettlementBeforeAnythingMoves() {
+        when(b.isDead()).thenReturn(true);
+        assertEquals(TradeManager.Failure.OFFLINE, manager.commit(session));
+        verify(economy, never()).withdraw(any(), anyDouble());
+        verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
+    }
+    @Test void cancelAlsoSavesTheSkyblockProfilesBeforeReleasingEscrow() {
+        manager.cancel(session);
+        InOrder order = inOrder(skyblock, escrow);
+        order.verify(skyblock).saveNow(a.getUniqueId());
+        order.verify(escrow).release(any());
+        verify(skyblock).saveNow(b.getUniqueId());
+    }
     private void runScheduled() {
         List<Runnable> due = List.copyOf(scheduled);
         scheduled.clear();
@@ -342,11 +365,15 @@ class TradeManagerTest {
         manager.persist(session);
         verify(escrow, times(1)).saveStaged();               // one write for both sides
         verify(a, never()).saveData();
+        verify(skyblock, never()).saveNow(any(UUID[].class));
         landWrite(1L);
         InOrder order = inOrder(escrow, a);
         order.verify(escrow).saveStaged();
         order.verify(a).saveData();
         verify(b).saveData();
+        // RoyalSkyblock replaces the vanilla file on join, so its profile row has to follow too
+        verify(skyblock).saveNow(a.getUniqueId());
+        verify(skyblock).saveNow(b.getUniqueId());
     }
     @Test void aBurstOfChangesIsTwoEscrowWritesAndOneSaveEach() {
         when(escrow.saveStaged()).thenReturn(1L, 2L);
