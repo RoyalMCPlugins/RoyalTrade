@@ -154,6 +154,11 @@ class TradeCommandTest {
         assertTrue(click(true).isCancelled());
         verify(trades).request(eq(sender), eq(target), anyLong());
     }
+    @Test void sneakClickingComesBeforeIslandProtection() throws Exception {
+        var handler = TradeCommand.class.getMethod("onClickPlayer", org.bukkit.event.player.PlayerInteractEntityEvent.class)
+                .getAnnotation(org.bukkit.event.EventHandler.class);
+        assertEquals(org.bukkit.event.EventPriority.LOWEST, handler.priority());     // RoyalSkyblock refuses at LOW
+    }
     @Test void sneakClickingIsOffWhenRoyalSkyblockOnlyStopsTheCommand() {
         when(profiles.onlyStopsCommands()).thenReturn(true);
         assertFalse(click(true).isCancelled());

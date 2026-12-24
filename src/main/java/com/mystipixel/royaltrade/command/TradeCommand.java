@@ -18,6 +18,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -201,7 +202,8 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
     }
 
     /** Sneaking and right-clicking a player is the same as {@code /trade} with their name, when enabled. */
-    @EventHandler(ignoreCancelled = true)
+    // first, because an island's protection refuses every click on an entity, and asking to trade builds nothing
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onClickPlayer(PlayerInteractEntityEvent event) {
         Player player = event.getPlayer();
         if (!plugin.rules().clickToTrade() || event.getHand() != EquipmentSlot.HAND || !player.isSneaking()
