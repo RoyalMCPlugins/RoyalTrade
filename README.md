@@ -129,7 +129,8 @@ an item-for-item trade, which carries no coin amount, still shows what moved. An
 (2026.50.2 or newer) gets the whole trade in one report and checks the player who came out ahead. With
 an EconGuard that only tracks item transfers, the items each player gave are reported as item transfers of their own and the
 coins as a money row only when coins moved; an older EconGuard gets one money row with the items in
-its text.
+its text. With a coin tax, the trade is reported with the coins that arrived and the tax as `trade/trade-tax`, money
+that left the economy.
 
 When EconGuard's `enforcement.block-flagged-trades` is on, a flagged player cannot send, accept or
 complete a trade. The other player is only told they can't trade with that person right now.

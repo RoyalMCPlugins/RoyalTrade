@@ -41,17 +41,21 @@ public final class EconGuardHook {
     }
 
     /**
-     * Report a completed trade. {@code aCoins} and {@code aGave} are what the first player handed over,
-     * {@code bCoins} and {@code bGave} the second.
+     * Report a completed trade. {@code aGave} and {@code aCoins} are what the second player got from the first,
+     * {@code bGave} and {@code bCoins} the other way round. {@code aTax} and {@code bTax} are the coins each paid
+     * on top of that and nobody got: they left the economy, so each is a payment of its own to the server.
      *
      * <p>An EconGuard that values items gets the whole trade in one report and weighs the two sides
      * itself. One that only tracks item transfers gets the items and the coins apart, with a money row
      * only when coins moved. An older one gets a money row per player with the items named in its text.
      */
-    public void trade(Player a, Player b, double aCoins, double bCoins, List<ItemStack> aGave, List<ItemStack> bGave) {
+    public void trade(Player a, Player b, double aCoins, double bCoins, double aTax, double bTax,
+                      List<ItemStack> aGave, List<ItemStack> bGave) {
         if (!guard.isPresent()) {
             return;
         }
+        tax(a, aTax);
+        tax(b, bTax);
         if (guard.recordTrade(a.getUniqueId(), a.getName(), b.getUniqueId(), b.getName(), SOURCE, aCoins, bCoins,
                 aGave, text(aGave), bGave, text(bGave), null)) {
             return;
@@ -61,6 +65,13 @@ public final class EconGuardHook {
         itemsReported |= items(b, a, bGave);
         money(a, b, bCoins - aCoins, aGave, bGave, itemsReported);
         money(b, a, aCoins - bCoins, bGave, aGave, itemsReported);
+    }
+
+    private void tax(Player player, double coins) {
+        if (coins > 0) {
+            guard.record(player.getUniqueId(), player.getName(), SOURCE, "trade-tax", coins, false, Double.NaN,
+                    null, null, null, null);
+        }
     }
 
     private boolean items(Player from, Player to, List<ItemStack> given) {

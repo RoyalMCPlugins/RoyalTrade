@@ -669,7 +669,7 @@ public final class TradeManager {
             if (history != null) {
                 history.record(id, pa, pb, toB, toA, coinsA, coinsB);
             }
-            econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
+            econGuard.trade(pa, pb, paidToB, paidToA, coinsA - paidToB, coinsB - paidToA, toB, toA);
         } catch (RuntimeException | LinkageError e) {
             logger.log(java.util.logging.Level.SEVERE, "Trade " + id + " went through but could not be reported", e);
         }
