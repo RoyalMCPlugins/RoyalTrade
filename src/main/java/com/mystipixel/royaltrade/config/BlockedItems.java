@@ -1,5 +1,6 @@
 package com.mystipixel.royaltrade.config;
 
+import com.mystipixel.royalcommon.items.UntradeableKeys;
 import com.mystipixel.royaltrade.util.ItemContents;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;

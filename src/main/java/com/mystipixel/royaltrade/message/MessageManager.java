@@ -1,15 +1,12 @@
 package com.mystipixel.royaltrade.message;
 
+import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royaltrade.util.Bundled;
 import com.mystipixel.royaltrade.util.Text;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 
-import java.io.File;
-import java.io.IOException;
 import java.util.Map;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * Player-facing text from {@code messages.yml}. The jar's copy backs every key the server's file
@@ -23,34 +20,18 @@ public final class MessageManager {
             "returned-partial", "&eSome items from an interrupted trade did not fit. Make room and rejoin.",
             "returned-items", "&aYou were holding items in a trade when the server stopped. They are back in your inventory.");
 
-    private final File file;
-    private final Logger logger;
+    // read on every message, so a reload of the file applies at once
+    private final ConfigFile file;
+    // also covers a file that could not be read at startup
     private final YamlConfiguration defaults = Bundled.yaml("messages.yml");
-    private YamlConfiguration config;
 
-    public MessageManager(File dataFolder, Logger logger) {
-        this.file = new File(dataFolder, "messages.yml");
-        this.logger = logger;
-        reload();
-    }
-
-    public void reload() {
-        try {
-            Bundled.copyIfMissing("messages.yml", file);
-        } catch (IOException e) {
-            logger.log(Level.WARNING, "Could not write messages.yml; using the built-in messages", e);
-        }
-        YamlConfiguration loaded = YamlConfiguration.loadConfiguration(file);
-        loaded.setDefaults(defaults);
-        config = loaded;
+    public MessageManager(ConfigFile file) {
+        this.file = file;
     }
 
     public String raw(String key) {
-        String value = config.getString(key);
-        if (value == null) {
-            return key;
-        }
-        return value.equals(RETIRED.get(key)) ? defaults.getString(key, value) : value;
+        String value = file.yaml().getString(key);
+        return value == null || value.equals(RETIRED.get(key)) ? defaults.getString(key, key) : value;
     }
 
     public void send(CommandSender to, String key) {

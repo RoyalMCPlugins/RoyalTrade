@@ -60,7 +60,7 @@ class TradeListenerTest {
         when(plugin.trades()).thenReturn(trades);
         when(plugin.gui()).thenReturn(mock(TradeGui.class));
         when(plugin.messages()).thenReturn(mock(MessageManager.class));
-        when(plugin.skyblockSave()).thenReturn(mock(com.mystipixel.royaltrade.hooks.SkyblockSaveHook.class));
+        when(plugin.skyblockSave()).thenReturn(mock(com.mystipixel.royalcommon.hooks.SkyblockSave.class));
         listener = new TradeListener(plugin);
         a = player("a"); b = player("b");
         session = new TradeSession(a, b, 1);
@@ -287,7 +287,7 @@ class TradeListenerTest {
     static final org.bukkit.NamespacedKey JOIN_KEY = new org.bukkit.NamespacedKey("royaljoin", "item-id");
 
     @Test void aRoyalJoinItemIsRefusedWithAMessage() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         InventoryClickEvent event = bottomClick(stack(JOIN_KEY), false, bottom);
         listener.onClick(event);
@@ -305,7 +305,7 @@ class TradeListenerTest {
         org.junit.jupiter.api.Assertions.assertTrue(session.sideOf(a.getUniqueId()).offered().isEmpty());
     }
     @Test void aRoyalJoinItemWhoseClickWasAlreadyCancelledStillExplainsWhy() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         listener.onClick(bottomClick(stack(JOIN_KEY), true, bottom));
         verify(plugin.messages()).send(a, "item-untradeable");
@@ -313,14 +313,14 @@ class TradeListenerTest {
         org.junit.jupiter.api.Assertions.assertTrue(session.sideOf(a.getUniqueId()).offered().isEmpty());
     }
     @Test void anOrdinaryItemWhoseClickWasAlreadyCancelledIsRefusedSilently() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         listener.onClick(bottomClick(stack(), true, bottom));
         verify(plugin.messages(), never()).send(any(Player.class), anyString());
         verify(bottom, never()).setItem(anyInt(), any());
     }
     @Test void anOrdinaryItemIsStillOffered() {
-        blocking(com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS);
+        blocking(com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS);
         Inventory bottom = mock(Inventory.class);
         InventoryClickEvent event = bottomClick(stack(), false, bottom);
         listener.onClick(event);

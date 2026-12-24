@@ -1,6 +1,7 @@
 package com.mystipixel.royaltrade.trade;
 
 import com.mystipixel.royaltrade.data.*;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royaltrade.hooks.*;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -46,7 +47,7 @@ class SettlementJournalTest {
         journal = WatchedJournal.open(folder.resolve("payments"),
                 kind -> { if (failWrites) throw new IOException("disk full"); },
                 op -> { ops.add(op); states.add(snapshot()); });
-        manager = new TradeManager(economy, escrow, mock(TradeLog.class), guard, mock(SkyblockSaveHook.class), journal, (task, ticks) -> { }, Logger.getLogger("test"));
+        manager = new TradeManager(economy, escrow, mock(TradeLog.class), guard, mock(SkyblockSave.class), journal, (task, ticks) -> { }, Logger.getLogger("test"));
         states.add(snapshot());
         a = player("a"); b = player("b");
         bukkit = mockStatic(Bukkit.class);
@@ -161,7 +162,7 @@ class SettlementJournalTest {
             }
             PaymentJournal reopened = new PaymentJournal(restart, Logger.getLogger("test"));
             try {
-                TradeManager restarted = new TradeManager(economy, escrow, mock(TradeLog.class), guard, mock(SkyblockSaveHook.class), reopened,
+                TradeManager restarted = new TradeManager(economy, escrow, mock(TradeLog.class), guard, mock(SkyblockSave.class), reopened,
                         (task, ticks) -> { }, Logger.getLogger("test"));
                 Set<String> held = new HashSet<>();
                 reopened.pending().values().forEach(p -> held.add(p.getProperty("reason")));
@@ -289,7 +290,7 @@ class SettlementJournalTest {
             journal = WatchedJournal.open(folder.resolve("bench-" + coins[0] + "-" + coins[1]),
                     kind -> { try { Thread.sleep(diskMs); } catch (InterruptedException e) { throw new IOException(e); } },
                     ops::add);
-            manager = new TradeManager(economy, escrow, mock(TradeLog.class), guard, mock(SkyblockSaveHook.class), journal, (task, ticks) -> { }, Logger.getLogger("test"));
+            manager = new TradeManager(economy, escrow, mock(TradeLog.class), guard, mock(SkyblockSave.class), journal, (task, ticks) -> { }, Logger.getLogger("test"));
             session = manager.open(a, b);
             when(economy.withdraw(any(), anyDouble())).thenReturn(true);
             when(economy.deposit(any(), anyDouble())).thenReturn(true);

@@ -26,6 +26,11 @@
             <id>jitpack.io</id>
             <url>https://jitpack.io</url>
         </repository>
+        <!-- dev branch only: swap for a released royal-common before this goes to main -->
+        <repository>
+            <id>royal-common-dev</id>
+            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev</url>
+        </repository>
     </repositories>
 
     <dependencies>
@@ -35,7 +40,12 @@
             <version>26.2.build.123-stable</version>
             <scope>provided</scope>
         </dependency>
-        <!-- The money half. EconGuard is reached by reflection instead, so it needs no dependency. -->
+        <!-- Shared Royal* code, shaded and relocated: config files, Vault, EconGuard, RoyalSkyblock saves. -->
+        <dependency>
+            <groupId>com.github.joogiebear</groupId>
+            <artifactId>royal-common</artifactId>
+            <version>2026.52.0-dev.2</version>
+        </dependency>
         <dependency>
             <groupId>com.github.MilkBowl</groupId>
             <artifactId>VaultAPI</artifactId>
@@ -102,6 +112,10 @@
                                 <relocation>
                                     <pattern>org.bstats</pattern>
                                     <shadedPattern>com.mystipixel.royaltrade.libs.bstats</shadedPattern>
+                                </relocation>
+                                <relocation>
+                                    <pattern>com.mystipixel.royalcommon</pattern>
+                                    <shadedPattern>com.mystipixel.royaltrade.libs.royalcommon</shadedPattern>
                                 </relocation>
                             </relocations>
                         </configuration>

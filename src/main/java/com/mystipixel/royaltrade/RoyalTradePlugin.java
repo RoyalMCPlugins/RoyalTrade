@@ -1,5 +1,8 @@
 package com.mystipixel.royaltrade;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.config.ConfigFile;
+import com.mystipixel.royalcommon.util.Startup;
 import com.mystipixel.royaltrade.command.TradeCommand;
 import com.mystipixel.royaltrade.data.Escrow;
 import com.mystipixel.royaltrade.data.TradeLog;
@@ -8,7 +11,7 @@ import com.mystipixel.royaltrade.gui.TradeGui;
 import com.mystipixel.royaltrade.gui.TradeMenu;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
-import com.mystipixel.royaltrade.hooks.SkyblockSaveHook;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royaltrade.message.MessageManager;
 import com.mystipixel.royaltrade.trade.TradeListener;
 import com.mystipixel.royaltrade.trade.TradeManager;
@@ -16,6 +19,8 @@ import com.mystipixel.royaltrade.trade.TradeSession;
 import org.bstats.bukkit.Metrics;
 import org.bstats.charts.SimplePie;
 import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -28,10 +33,13 @@ public final class RoyalTradePlugin extends JavaPlugin {
     // names this plugin's bStats project, so it is fixed rather than configurable
     private static final int BSTATS_PLUGIN_ID = 33890;
 
+    private ConfigFile config;
+    private ConfigFile messagesFile;
+    private ConfigFile menuFile;
     private MessageManager messages;
     private EconomyHook economy;
     private EconGuardHook econGuard;
-    private SkyblockSaveHook skyblockSave;
+    private SkyblockSave skyblockSave;
     private Escrow escrow;
     private com.mystipixel.royaltrade.data.PaymentJournal payments;
     private TradeLog log;
@@ -52,11 +60,22 @@ public final class RoyalTradePlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        config = ConfigFile.of(this, "config.yml").build();
+        messagesFile = ConfigFile.of(this, "messages.yml").build();
+        menuFile = ConfigFile.of(this, "gui/trade.yml").build();
+        try {
+            config.load();
+        } catch (BadYamlException e) {
+            // the shipped values would drop the owner's blocked items and limits
+            Startup.fail(this, "Could not start", e);
+            return;
+        }
+        loadText(messagesFile);
+        loadText(menuFile);
         readConfig();
 
-        messages = new MessageManager(getDataFolder(), getLogger());
-        economy = new EconomyHook();
+        messages = new MessageManager(messagesFile);
+        economy = new EconomyHook(this);
         escrow = new Escrow(getDataFolder(), getLogger(), task -> {
             if (isEnabled()) {
                 getServer().getScheduler().runTask(this, task);
@@ -87,8 +106,8 @@ public final class RoyalTradePlugin extends JavaPlugin {
                     + "stopped. They will be returned on their next join.");
         }
 
-        econGuard = new EconGuardHook();
-        skyblockSave = new SkyblockSaveHook(getLogger());
+        econGuard = new EconGuardHook(getLogger());
+        skyblockSave = new SkyblockSave(getLogger());
         trades = new TradeManager(economy, escrow, log, econGuard, skyblockSave, payments, (task, ticks) -> {
             if (isEnabled()) {
                 getServer().getScheduler().runTaskLater(this, task, ticks);
@@ -98,7 +117,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         trades.refuseItems(stack -> blockedItems.check(stack)
                 != com.mystipixel.royaltrade.config.BlockedItems.Match.NONE);
         gui = new TradeGui(economy, this::settleMillis, this::confirmDelayMillis,
-                TradeMenu.load(getDataFolder(), getLogger()));
+                TradeMenu.load(menuFile, getLogger()));
         textInput = new TextInput(this, messages);
 
         TradeCommand command = new TradeCommand(this);
@@ -109,7 +128,6 @@ public final class RoyalTradePlugin extends JavaPlugin {
         getServer().getPluginManager().registerEvents(command, this);
         getServer().getPluginManager().registerEvents(new TradeListener(this), this);
         getServer().getPluginManager().registerEvents(textInput, this);
-        getServer().getPluginManager().registerEvents(skyblockSave, this);
 
         // once a second is enough: the settle window is measured in seconds
         getServer().getScheduler().runTaskTimer(this, this::tickSettling, 20L, 20L);
@@ -169,7 +187,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         // an old config.yml without the list still refuses RoyalJoin's hotbar items
         java.util.List<String> untradeable = getConfig().isList("untradeable-pdc-keys")
                 ? getConfig().getStringList("untradeable-pdc-keys")
-                : com.mystipixel.royaltrade.config.UntradeableKeys.DEFAULTS;
+                : com.mystipixel.royalcommon.items.UntradeableKeys.DEFAULTS;
         blockedItems = com.mystipixel.royaltrade.config.BlockedItems.parse(
                 getConfig().getStringList("blocked-items"), untradeable, getLogger());
         settleMillis = Math.max(0L, getConfig().getLong("settle-seconds", 3L) * 1000L);
@@ -182,12 +200,26 @@ public final class RoyalTradePlugin extends JavaPlugin {
         minPlaytimeHours = getConfig().getDouble("min-playtime-hours", 0.0);
     }
 
-    public void reload() {
-        reloadConfig();
+    // wording and layout have built-in copies, so a broken file is reported but trading still works
+    private void loadText(ConfigFile file) {
+        try {
+            file.load();
+        } catch (BadYamlException e) {
+            getLogger().severe(e.getMessage() + ". The built-in " + file.name() + " is used until it is fixed.");
+        }
+    }
+
+    /** Reloads every file; a broken one keeps its last good values and {@code sender} is told. True if all loaded. */
+    public boolean reload(CommandSender sender) {
+        boolean ok = ConfigFile.reloadAll(sender, config, messagesFile, menuFile);
         readConfig();
-        messages.reload();
-        gui.setMenu(TradeMenu.load(getDataFolder(), getLogger()));
-        skyblockSave.reset();
+        gui.setMenu(TradeMenu.load(menuFile, getLogger()));
+        return ok;
+    }
+
+    @Override
+    public FileConfiguration getConfig() {
+        return config.yaml();
     }
 
     // completes trades whose settle window has elapsed; TradeSession refuses edits while settling
@@ -324,7 +356,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         return trades;
     }
 
-    public SkyblockSaveHook skyblockSave() {
+    public SkyblockSave skyblockSave() {
         return skyblockSave;
     }
 

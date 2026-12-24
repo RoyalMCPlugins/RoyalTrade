@@ -8,7 +8,7 @@ import java.util.logging.Logger;
 import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
-import com.mystipixel.royaltrade.hooks.SkyblockSaveHook;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
@@ -56,7 +56,7 @@ public final class TradeManager {
     private final Escrow escrow;
     private final TradeLog log;
     private final EconGuardHook econGuard;
-    private final SkyblockSaveHook skyblockSave;
+    private final SkyblockSave skyblockSave;
     private final Scheduler scheduler;
     // whether a stack may not be traded; re-asked at settlement so a reload or update applies to offers
     private java.util.function.Predicate<ItemStack> refused = stack -> false;
@@ -76,7 +76,7 @@ public final class TradeManager {
     private final Map<UUID, Map<UUID, Long>> requests = new HashMap<>();
 
     public TradeManager(EconomyHook economy, Escrow escrow, TradeLog log, EconGuardHook econGuard,
-                        SkyblockSaveHook skyblockSave, PaymentJournal payments, Scheduler scheduler, Logger logger) {
+                        SkyblockSave skyblockSave, PaymentJournal payments, Scheduler scheduler, Logger logger) {
         this.scheduler = scheduler;
         this.payments = payments;
         this.logger = logger;

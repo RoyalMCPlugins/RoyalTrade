@@ -1,6 +1,7 @@
 package com.mystipixel.royaltrade.trade;
 
 import com.mystipixel.royaltrade.data.*;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royaltrade.hooks.*;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -22,7 +23,7 @@ class TradeManagerTest {
     Escrow escrow;
     TradeLog log;
     EconGuardHook guard;
-    SkyblockSaveHook skyblock;
+    SkyblockSave skyblock;
     TradeManager manager;
     Player a, b;
     TradeSession session;
@@ -33,7 +34,7 @@ class TradeManagerTest {
     @BeforeEach void setup() {
         economy = mock(EconomyHook.class); escrow = mock(Escrow.class);
         log = mock(TradeLog.class); guard = mock(EconGuardHook.class);
-        skyblock = mock(SkyblockSaveHook.class);
+        skyblock = mock(SkyblockSave.class);
         journal = new PaymentJournal(folder.resolve("payments"), java.util.logging.Logger.getLogger("test"));
         manager = new TradeManager(economy, escrow, log, guard, skyblock, journal, (task, ticks) -> scheduled.add(task),
                 java.util.logging.Logger.getLogger("test"));
@@ -168,7 +169,7 @@ class TradeManagerTest {
         assertEquals("REJECTED", record.getProperty("leg.reverse-a.status"));
         journal.close();
         PaymentJournal reopened = new PaymentJournal(folder.resolve("payments"), java.util.logging.Logger.getLogger("test"));
-        TradeManager restarted = new TradeManager(economy, escrow, log, guard, mock(SkyblockSaveHook.class),
+        TradeManager restarted = new TradeManager(economy, escrow, log, guard, mock(SkyblockSave.class),
                 reopened, (task, ticks) -> { }, java.util.logging.Logger.getLogger("test"));
         reopened.close();
         assertTrue(restarted.needsRecovery(a)); assertTrue(restarted.inTrade(b));
