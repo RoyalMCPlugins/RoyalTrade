@@ -29,9 +29,15 @@ class PaymentJournalWriterTest {
     final List<String> threads = Collections.synchronizedList(new ArrayList<>());
     final List<PaymentJournal> opened = new ArrayList<>();
 
-    @AfterEach void stop() {
+    @AfterEach void stop() throws InterruptedException {
         release.countDown();
         opened.forEach(PaymentJournal::close);
+        // close gives up after the journal's own short timeout; a late write would race the folder's deletion
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals("RoyalTrade-payment-writer")) {
+                thread.join(5_000);
+            }
+        }
     }
 
     // writes after the first `free` ones block until release; every write is recorded once it lands
