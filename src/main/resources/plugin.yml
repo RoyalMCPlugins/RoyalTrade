@@ -11,6 +11,7 @@ softdepend:
   - Vault
   - EconGuard
   - RoyalSkyblock
+  - RoyalBazaar
   - EcoBits
   - RoyalEconomy
 commands:

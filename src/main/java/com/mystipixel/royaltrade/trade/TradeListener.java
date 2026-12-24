@@ -2,6 +2,7 @@ package com.mystipixel.royaltrade.trade;
 
 import com.mystipixel.royaltrade.RoyalTradePlugin;
 import com.mystipixel.royaltrade.gui.TradeMenu;
+import com.mystipixel.royaltrade.util.Amounts;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -381,17 +382,17 @@ public final class TradeListener implements Listener {
             return;
         }
 
-        double amount;
-        try {
-            amount = Double.parseDouble(typed.replace(",", "").replace("$", ""));
-        } catch (NumberFormatException e) {
+        double entered = Amounts.parse(typed);
+        double amount = Double.isNaN(entered) ? entered : plugin.economy().round(entered);
+        // a fraction the economy can't hold would silently become no offer at all
+        if (Double.isNaN(amount) || amount == 0 && entered > 0) {
             plugin.messages().send(player, "coins-invalid");
             reopen(player, session);
             return;
         }
-        // parseDouble accepts "NaN" and "Infinity", and NaN passes every < check
-        if (!Double.isFinite(amount) || amount < 0) {
-            plugin.messages().send(player, "coins-invalid");
+        double limit = coinLimit(session);
+        if (limit > 0 && amount > limit) {
+            plugin.messages().send(player, "coins-over-limit", Map.of("amount", plugin.economy().format(limit)));
             reopen(player, session);
             return;
         }
@@ -407,10 +408,30 @@ public final class TradeListener implements Listener {
         plugin.messages().send(player, "coins-set",
                 Map.of("amount", plugin.economy().format(amount)));
         Player other = Bukkit.getPlayer(session.other(side).playerId());
+        double received = plugin.trades().afterTax(session, amount);
+        if (received < amount) {
+            Map<String, String> tax = Map.of("player", session.other(side).playerName(),
+                    "received", plugin.economy().format(received),
+                    "tax", plugin.economy().format(amount - received));
+            plugin.messages().send(player, "coins-tax", tax);
+            if (other != null) {
+                plugin.messages().send(other, "coins-tax", tax);
+            }
+        }
         if (other != null && hadConfirmation) {
             plugin.messages().send(other, "confirm-reset");
         }
         reopen(player, session);
+    }
+
+    // wealth moving to or from a throwaway account is what the lower limit is for, so either side counts
+    private double coinLimit(TradeSession session) {
+        boolean young = false;
+        for (TradeSession.Side side : List.of(session.a(), session.b())) {
+            Player player = Bukkit.getPlayer(side.playerId());
+            young |= player != null && plugin.econGuard().isYoung(player);
+        }
+        return plugin.rules().coinLimit(young);
     }
 
     private static boolean screenFree(Player player) {

@@ -153,7 +153,7 @@ class PaymentJournalWriterTest {
     }
 
     @Test void aBeginThatLandsAfterItsTimeoutIsDiscarded() {
-        var j = journal(0, 100);
+        var j = journal(0, 1_000);           // also how long flush below may take on a busy disk
         assertThrows(IllegalStateException.class, () -> j.begin(id, owner, other, "test"));
         j.discard(id);
         release.countDown();

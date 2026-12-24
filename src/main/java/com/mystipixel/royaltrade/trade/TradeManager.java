@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.DoubleSupplier;
 
 /**
  * Owns every live trade. {@link #commit} is the only place items and money move, in one synchronous
@@ -67,6 +68,7 @@ public final class TradeManager {
     private final Scheduler scheduler;
     // whether a stack may not be traded; re-asked at settlement so a reload or update applies to offers
     private java.util.function.Predicate<ItemStack> refused = stack -> false;
+    private DoubleSupplier taxPercent = () -> 0.0;
 
     private final Map<UUID, TradeSession> byPlayer = new HashMap<>();
     private final Map<UUID, TradeSession> byId = new HashMap<>();
@@ -105,6 +107,20 @@ public final class TradeManager {
         this.refused = refused == null ? stack -> false : refused;
     }
 
+    /** The coin tax for trades opened from now on. */
+    public void taxPercent(DoubleSupplier taxPercent) {
+        this.taxPercent = taxPercent;
+    }
+
+    /** What the other player gets out of {@code coins} once the trade's tax is taken. */
+    public double afterTax(TradeSession session, double coins) {
+        if (session.taxPercent() <= 0 || coins <= 0) {
+            return coins;
+        }
+        double tax = economy.round(coins * session.taxPercent() / 100.0);
+        return Math.max(0.0, economy.round(coins - tax));
+    }
+
     public TradeSession sessionOf(Player player) {
         return byPlayer.get(player.getUniqueId());
     }
@@ -118,6 +134,7 @@ public final class TradeManager {
     public TradeSession open(Player first, Player second) {
         if (inTrade(first) || inTrade(second)) throw new IllegalStateException("Player already trading or held for recovery");
         TradeSession session = new TradeSession(first, second, System.currentTimeMillis());
+        session.setTaxPercent(taxPercent.getAsDouble());
         UUID id = UUID.randomUUID();
         byId.put(id, session);
         byPlayer.put(first.getUniqueId(), session);
@@ -524,6 +541,8 @@ public final class TradeManager {
 
         double coinsA = session.a().coins();
         double coinsB = session.b().coins();
+        double paidToA = afterTax(session, coinsB);
+        double paidToB = afterTax(session, coinsA);
 
         // all checks before any mutation. Offers were checked when added, but an item escrowed before
         // an update or a config reload may be blocked now
@@ -565,8 +584,8 @@ public final class TradeManager {
         List<PaymentJournal.Leg> legs = List.of(
                 new PaymentJournal.Leg("debit-a", pa.getUniqueId(), coinsA, false),
                 new PaymentJournal.Leg("debit-b", pb.getUniqueId(), coinsB, false),
-                new PaymentJournal.Leg("credit-a", pa.getUniqueId(), coinsB, true),
-                new PaymentJournal.Leg("credit-b", pb.getUniqueId(), coinsA, true));
+                new PaymentJournal.Leg("credit-a", pa.getUniqueId(), paidToA, true),
+                new PaymentJournal.Leg("credit-b", pb.getUniqueId(), paidToB, true));
         try {
             payments.begin(attempt, pa.getUniqueId(), pb.getUniqueId(), "trade:" + id, legs, true);
         } catch (RuntimeException e) {
@@ -597,13 +616,13 @@ public final class TradeManager {
             // a refused deposit (an account at the economy's balance cap, say) is unwound like a refused
             // second debit: every leg that went through is reversed, and only a reversal that is itself
             // refused, or a provider that throws, holds the trade
-            if (!payments.attempt(attempt, "credit-a", pa.getUniqueId(), coinsB, true,
-                    () -> economy.deposit(pa, coinsB))) {
-                return unwind(session, attempt, pa, pb, coinsA, coinsB, false);
+            if (!payments.attempt(attempt, "credit-a", pa.getUniqueId(), paidToA, true,
+                    () -> economy.deposit(pa, paidToA))) {
+                return unwind(session, attempt, pa, pb, coinsA, coinsB, 0.0);
             }
-            if (!payments.attempt(attempt, "credit-b", pb.getUniqueId(), coinsA, true,
-                    () -> economy.deposit(pb, coinsA))) {
-                return unwind(session, attempt, pa, pb, coinsA, coinsB, true);
+            if (!payments.attempt(attempt, "credit-b", pb.getUniqueId(), paidToB, true,
+                    () -> economy.deposit(pb, paidToB))) {
+                return unwind(session, attempt, pa, pb, coinsA, coinsB, paidToA);
             }
 
             payments.delivering(attempt);
@@ -638,16 +657,16 @@ public final class TradeManager {
         // Reporting is after the fact and must never affect the trade.
         log.record(id, pa, pb, toB, toA, coinsA, coinsB);
         econGuard.trade(pa, pb, coinsA, coinsB, toB, toA);
-        Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, coinsB));
+        Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, paidToA));
         return Failure.NONE;
     }
 
-    // both debits went through and a credit was refused; creditedA says whether A was already paid.
+    // both debits went through and a credit was refused; creditedA is what A was already paid.
     // Each reversal is its own journaled leg, so a crash mid-way is held like any unknown outcome
     private Failure unwind(TradeSession session, UUID attempt, Player pa, Player pb,
-                           double coinsA, double coinsB, boolean creditedA) {
-        if (creditedA && !payments.attempt(attempt, "reverse-a", pa.getUniqueId(), coinsB, false,
-                () -> economy.withdraw(pa, coinsB))) {
+                           double coinsA, double coinsB, double creditedA) {
+        if (creditedA > 0 && !payments.attempt(attempt, "reverse-a", pa.getUniqueId(), creditedA, false,
+                () -> economy.withdraw(pa, creditedA))) {
             return holdRecovery(session, attempt, null);
         }
         if (!payments.attempt(attempt, "refund-a", pa.getUniqueId(), coinsA, true,

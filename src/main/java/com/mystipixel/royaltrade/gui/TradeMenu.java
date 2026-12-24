@@ -47,6 +47,15 @@ public final class TradeMenu {
     /** One item's look before placeholders are filled; {@code name} null keeps the vanilla name. */
     public record Look(Material material, String name, List<String> lore) {
 
+        Look with(List<String> extraLore) {
+            if (extraLore.isEmpty()) {
+                return this;
+            }
+            List<String> all = new ArrayList<>(lore);
+            all.addAll(extraLore);
+            return new Look(material, name, all);
+        }
+
         /** Placeholders filled, then colour codes translated. */
         public Look fill(Map<String, String> placeholders) {
             List<String> lines = new ArrayList<>(lore.size());

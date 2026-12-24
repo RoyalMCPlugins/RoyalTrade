@@ -62,7 +62,18 @@ request-cooldown-seconds: 5
 same-world-only: true        # refuse cross-world trades
 max-distance: -1             # blocks; -1 disables
 min-playtime-hours: 0        # refuse trades involving very new accounts; 0 disables
+
+max-coins-per-trade: 0       # most coins one player can offer; 0 is no limit
+max-coins-young-account: 0   # lower limit when either account is young by EconGuard's rule
+coin-tax-percent: 0          # share of traded coins removed from the economy
+shift-right-click-to-trade: false
+scam-warnings: false         # mark renamed items, warn a player who gets nothing back
+show-bazaar-values: false    # what the offered items cost at RoyalBazaar
 ```
+
+Coins can be typed as `1500`, `1,500`, `1.5k`, `2m` or `1b`. They are rounded to the digits your economy keeps.
+With a coin tax, both players are told what the receiver will get when the coins are offered. `trades.log`
+lists the coins that were offered, before tax.
 
 The protections above are not configurable. A trade window with the safety off is worse than no trade
 window, because players trust it.
@@ -86,6 +97,8 @@ and you are told which one it is.
 
 ```
 /trade <player>     Send a request, or accept one already waiting from that player   (royaltrade.trade)
+/trade with <player>  The same, for a player whose name is also a subcommand         (royaltrade.trade)
+/trade deny <player>  Turn down a request                                            (royaltrade.trade)
 /trade toggle       Block or allow incoming trade requests                           (royaltrade.trade)
 /trade claim        Take items from a cancelled trade that did not fit at the time
 /trade reload       Reload config and messages                                       (royaltrade.admin)

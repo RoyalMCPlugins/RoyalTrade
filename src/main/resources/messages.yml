@@ -21,6 +21,12 @@ too-new: "&cYou need to have played for {hours}h before you can trade."
 they-are-too-new: "&c{player} has not played long enough to trade yet."
 request-sent: "&aTrade request sent to &f{player}&a."
 request-received: "&f{player} &awants to trade. &7Type &f/trade {player} &7to accept."
+# Buttons behind request-received. Clicking runs /trade with <player> or /trade deny <player>. "" hides one.
+request-accept: "&a[Accept]"
+request-deny: "&c[Deny]"
+request-denied: "&eYou turned down {player}'s trade request."
+request-was-denied: "&c{player} turned down your trade request."
+no-request: "&c{player} has not asked you to trade."
 request-cooldown: "&cWait a moment before sending another request."
 toggle-on: "&eIncoming trade requests are now &cblocked&e. &7/trade toggle &eallows them again."
 toggle-off: "&aIncoming trade requests are now allowed."
@@ -51,7 +57,17 @@ coins-invalid: "&cThat is not a valid amount."
 coins-too-much: "&cYou do not have that much."
 # {amount} is the new offer, formatted by the economy plugin.
 coins-set: "&aYour coin offer is now &f{amount}&a."
+# {amount} is the most that may be offered in this trade.
+coins-over-limit: "&cYou can offer at most &f{amount} &cin this trade."
+# Sent to both players when coin-tax-percent takes a share. {player} is who receives the coins.
+coins-tax: "&7{player} will receive &f{received}&7. The server keeps &f{tax}&7."
 no-economy: "&cNo economy is installed, so coins cannot be traded."
+
+# Lines in the trade window, with scam-warnings on. The item's real name follows warn-renamed.
+warn-renamed: "&e⚠ Renamed item. This is: &f"
+warn-nothing-back: "&e⚠ You are getting nothing in return."
+# With show-bazaar-values on: what the offered items cost at the Bazaar.
+bazaar-value: "&7Items at the Bazaar: &f{amount}"
 
 returned-items: "&aYour items from a trade that didn't finish are back in your inventory."
 returned-partial: "&eSome of your trade items did not fit. Make room, then type &f/trade claim&e."

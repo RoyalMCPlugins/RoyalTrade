@@ -37,6 +37,7 @@ class TradeCommandTest {
         plugin = mock(RoyalTradePlugin.class);
         messages = mock(MessageManager.class);
         trades = mock(TradeManager.class);
+        when(messages.raw(any())).thenReturn("");
         when(plugin.messages()).thenReturn(messages);
         when(plugin.trades()).thenReturn(trades);
         when(plugin.econGuard()).thenReturn(mock(com.mystipixel.royaltrade.hooks.EconGuardHook.class));
@@ -115,6 +116,41 @@ class TradeCommandTest {
         cancelling(false);
         run("target");
         verify(trades).open(sender, target);
+    }
+    @Test void withReachesAPlayerNamedLikeASubcommand() {
+        Player toggle = player("toggle");
+        when(sender.canSee(toggle)).thenReturn(true);
+        bukkit.when(() -> Bukkit.getPlayerExact("toggle")).thenReturn(toggle);
+        command.onCommand(sender, null, "trade", new String[]{"with", "toggle"});
+        verify(trades).request(eq(sender), eq(toggle), anyLong());
+        verify(plugin.toggles(), never()).toggle(any());
+    }
+    @Test void denyingClearsTheRequestAndTellsBoth() {
+        when(trades.hasRequest(eq(sender), eq(target), anyLong())).thenReturn(true);
+        command.onCommand(sender, null, "trade", new String[]{"deny", "target"});
+        verify(trades).clearRequest(sender, target);
+        verify(messages).send(sender, "request-denied", Map.of("player", "target"));
+        verify(messages).send(target, "request-was-denied", Map.of("player", "sender"));
+    }
+    @Test void denyingWithoutARequestTellsTheOtherPlayerNothing() {
+        command.onCommand(sender, null, "trade", new String[]{"deny", "target"});
+        verify(messages).send(sender, "no-request", Map.of("player", "target"));
+        verifyNoMoreInteractions(messages);
+    }
+    private org.bukkit.event.player.PlayerInteractEntityEvent click(boolean enabled) {
+        when(plugin.rules()).thenReturn(new com.mystipixel.royaltrade.config.TradeRules(0, 0, 0, enabled, false, false));
+        when(sender.isSneaking()).thenReturn(true);
+        UUID id = target.getUniqueId();
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(target);
+        var event = new org.bukkit.event.player.PlayerInteractEntityEvent(sender, target);
+        command.onClickPlayer(event);
+        return event;
+    }
+    @Test void sneakClickingAsksToTradeOnlyWhenEnabled() {
+        assertFalse(click(false).isCancelled());
+        verify(trades, never()).request(any(), any(), anyLong());
+        assertTrue(click(true).isCancelled());
+        verify(trades).request(eq(sender), eq(target), anyLong());
     }
     @Test void claimingNeedsNoTradePermission() {
         when(sender.hasPermission(TradeCommand.TRADE_PERMISSION)).thenReturn(false);

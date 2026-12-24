@@ -3,10 +3,13 @@ package com.mystipixel.royaltrade.message;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royaltrade.util.Bundled;
 import com.mystipixel.royaltrade.util.Text;
+import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 
+import java.util.Arrays;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Player-facing text from {@code messages.yml}. The jar's copy backs every key the server's file
@@ -38,7 +41,8 @@ public final class MessageManager {
         send(to, key, Map.of());
     }
 
-    public void send(CommandSender to, String key, Map<String, String> placeholders) {
+    /** {@code buttons} go behind the text, each after a space; null ones are left out. */
+    public void send(CommandSender to, String key, Map<String, String> placeholders, Component... buttons) {
         String message = raw(key);
         if (message.isEmpty()) {
             return;                              // blanked out in config = deliberately silent
@@ -46,6 +50,16 @@ public final class MessageManager {
         for (Map.Entry<String, String> entry : placeholders.entrySet()) {
             message = message.replace("{" + entry.getKey() + "}", entry.getValue());
         }
-        to.sendMessage(Text.color(raw("prefix") + message));
+        if (Arrays.stream(buttons).allMatch(Objects::isNull)) {
+            to.sendMessage(Text.color(raw("prefix") + message));      // keeps addresses in it clickable
+            return;
+        }
+        Component line = Text.chat(raw("prefix") + message);
+        for (Component button : buttons) {
+            if (button != null) {
+                line = line.append(Component.space()).append(button);
+            }
+        }
+        to.sendMessage(line);
     }
 }

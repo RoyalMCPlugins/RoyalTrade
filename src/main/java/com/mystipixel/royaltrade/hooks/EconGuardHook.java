@@ -35,6 +35,11 @@ public final class EconGuardHook {
         return guard.allowTrade(player.getUniqueId());
     }
 
+    /** Whether the account is young by EconGuard's rule. False without EconGuard. */
+    public boolean isYoung(Player player) {
+        return guard.isYoung(player.getUniqueId());
+    }
+
     /**
      * Report a completed trade. {@code aCoins} and {@code aGave} are what the first player handed over,
      * {@code bCoins} and {@code bGave} the second.
