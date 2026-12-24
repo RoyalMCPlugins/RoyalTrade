@@ -30,10 +30,9 @@
             <id>placeholderapi</id>
             <url>https://repo.extendedclip.com/content/repositories/placeholderapi/</url>
         </repository>
-        <!-- dev branch only: swap for a released royal-common before this goes to main -->
         <repository>
-            <id>royal-common-dev</id>
-            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev</url>
+            <id>royal-common</id>
+            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
         </repository>
     </repositories>
 
@@ -48,7 +47,7 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.0-dev.2</version>
+            <version>2026.52.0</version>
         </dependency>
         <dependency>
             <groupId>com.github.MilkBowl</groupId>
