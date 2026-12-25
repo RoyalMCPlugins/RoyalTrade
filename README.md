@@ -91,6 +91,11 @@ items and limits would be worse. The log names the line. A broken `messages.yml`
 reported and the built-in version is used. On `/trade reload` a broken file keeps its last good values
 and you are told which one it is.
 
+New settings are added to `config.yml` at startup after an update, with their comments. Your own lines are not changed,
+and the file from before is kept next to it as `config.yml.bak-<date>`.
+
+Colour codes use `&`, and `&#RRGGBB` for any other colour.
+
 ---
 
 ## Commands

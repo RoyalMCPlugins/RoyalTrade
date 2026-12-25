@@ -1,5 +1,6 @@
 package com.mystipixel.royaltrade;
 
+import com.mystipixel.royalcommon.config.MissingKeys;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
@@ -87,6 +88,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
         menuFile = ConfigFile.of(this, "gui/trade.yml").build();
         try {
             config.load();
+            MissingKeys.in(config).applyAndLog();
         } catch (BadYamlException e) {
             // the shipped values would drop the owner's blocked items and limits
             Startup.fail(this, "Could not start", e);
@@ -190,7 +192,8 @@ public final class RoyalTradePlugin extends JavaPlugin {
         }
         try {
             Database database = Database.open(DatabaseSettings.from(getConfig().getConfigurationSection("history.storage"))
-                    .poolName("RoyalTrade").sqliteFile("history.db").mysqlDatabase("royaltrade").build(),
+                    .poolName("RoyalTrade").sqliteFile("history.db").mysqlDatabase("royaltrade")
+                    .oldMysqlProperties("useSSL=false").build(),
                     getDataFolder(), getLogger());
             return new TradeHistory(database, new DbExecutor("RoyalTrade", MainThread.bukkit(this), getLogger()), getLogger());
         } catch (SQLException | RuntimeException e) {
