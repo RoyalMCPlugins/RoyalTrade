@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.logging.Level;
@@ -78,6 +79,8 @@ final class StaffCommand {
             holds(sender);
         } else if (action.equals("owed")) {
             owed(sender);
+        } else if (action.equals("release") && args.length == 3) {
+            release(sender, args[2]);
         } else if (action.equals("hold") && args.length == 3) {
             Map.Entry<UUID, Properties> hold = find(sender, args[2]);
             if (hold != null) {
@@ -114,6 +117,33 @@ final class StaffCommand {
         }
         owed.forEach((id, stacks) -> plugin.messages().send(sender, "owed-entry",
                 Map.of("player", nameOf(id.toString()), "count", String.valueOf(stacks))));
+    }
+
+    // for a player whose profile is gone
+    private void release(CommandSender sender, String name) {
+        Player online = Bukkit.getPlayerExact(name);
+        OfflinePlayer known = online != null ? online : Bukkit.getOfflinePlayerIfCached(name);
+        if (known == null || plugin.escrow().waitingElsewhere(known.getUniqueId()).isEmpty()) {
+            plugin.messages().send(sender, "release-none", Map.of("player", name));
+            return;
+        }
+        plugin.profiles().names(known.getUniqueId()).thenAccept(profiles ->
+                plugin.onMainThread(() -> release(sender, name, known.getUniqueId(), profiles.keySet())));
+    }
+
+    private void release(CommandSender sender, String name, UUID id, Set<UUID> profiles) {
+        // empty also when they could not be read
+        int freed = profiles.isEmpty() ? 0 : plugin.escrow().freeFromProfile(id, profiles);
+        plugin.messages().send(sender, freed == 0 ? "release-kept" : "released",
+                Map.of("player", name, "count", String.valueOf(freed)));
+        if (freed > 0) {
+            plugin.getLogger().info(sender.getName() + " let " + name + " collect " + freed
+                    + " stack(s) of trade items on any profile.");
+            Player online = Bukkit.getPlayer(id);
+            if (online != null) {
+                TradeListener.deliverOwed(plugin, online, false);
+            }
+        }
     }
 
     private void describe(CommandSender sender, UUID id, Properties receipt) {
@@ -279,7 +309,9 @@ final class StaffCommand {
         } else if (admin && first.equals("admin")) {
             boolean one = args[1].equalsIgnoreCase("hold") || args[1].equalsIgnoreCase("resolve");
             if (args.length == 2) {
-                options = Stream.of("holds", "hold", "resolve", "owed");
+                options = Stream.of("holds", "hold", "resolve", "owed", "release");
+            } else if (args.length == 3 && args[1].equalsIgnoreCase("release")) {
+                options = plugin.escrow().outstanding().keySet().stream().map(id -> nameOf(id.toString()));
             } else if (args.length == 3 && one && plugin.trades().hasHolds()) {
                 options = plugin.trades().holds().keySet().stream().map(StaffCommand::shortId);
             } else if (args.length == 4 && args[1].equalsIgnoreCase("resolve")) {

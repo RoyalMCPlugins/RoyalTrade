@@ -58,7 +58,6 @@ class SettlementJournalTest {
         bukkit.when(() -> Bukkit.createInventory(null, 36)).thenReturn(probe);
         bukkit.when(Bukkit::getPluginManager).thenReturn(mock(org.bukkit.plugin.PluginManager.class));
         bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
-        when(escrow.handTo(any(), any())).thenCallRealMethod();
         when(economy.has(any(), anyDouble())).thenReturn(true);
         when(guard.allow(any())).thenReturn(true);
         session = manager.open(a, b);
@@ -79,6 +78,9 @@ class SettlementJournalTest {
         when(p.isOnline()).thenReturn(true);
         PlayerInventory inv = mock(PlayerInventory.class);
         when(p.getInventory()).thenReturn(inv);
+        org.bukkit.inventory.Inventory chest = mock(org.bukkit.inventory.Inventory.class);
+        when(chest.getContents()).thenReturn(new ItemStack[0]);
+        when(p.getEnderChest()).thenReturn(chest);
         when(inv.getStorageContents()).thenReturn(new ItemStack[36]);
         when(inv.addItem(any(ItemStack[].class))).thenAnswer(call -> {
             assertEquals("IN_FLIGHT", onDisk().getProperty("delivery"), "items moved before the delivery mark was on disk");

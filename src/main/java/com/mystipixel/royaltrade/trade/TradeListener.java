@@ -22,8 +22,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Trade window events. Every click is cancelled and then acted on by hand, so no item ever moves by
@@ -42,6 +44,8 @@ public final class TradeListener implements Listener {
     private final Map<UUID, Inventory> expectedClose = new HashMap<>();
     // players at the coin prompt, so closing the window for it does not cancel the trade
     private final Set<UUID> awaitingCoins = new HashSet<>();
+    // slots whose item is on its way into an offer
+    private final Map<UUID, Set<Integer>> beingOffered = new HashMap<>();
 
     public TradeListener(RoyalTradePlugin plugin) {
         this.plugin = plugin;
@@ -112,13 +116,54 @@ public final class TradeListener implements Listener {
             if (side.offered().size() >= plugin.gui().offerCapacity(player)) {
                 return;
             }
-            boolean hadConfirmation = anyConfirmed(session);
-            if (session.addItem(side, clicked)) {
-                plugin.trades().offered(player, clicked);
-                event.getClickedInventory().setItem(event.getSlot(), null);
-                afterChange(session, player, hadConfirmation);
+            if (plugin.trades().savesBehind(player)) {
+                plugin.messages().send(player, "still-saving");
+                return;
             }
+            offer(session, side, player, event.getClickedInventory(), event.getSlot(), clicked.clone());
         }
+    }
+
+    private void offer(TradeSession session, TradeSession.Side side, Player player, Inventory from, int slot,
+                       ItemStack stack) {
+        Set<Integer> moving = beingOffered.computeIfAbsent(player.getUniqueId(), k -> new HashSet<>());
+        if (!moving.add(slot)) {
+            return;                              // a second click before the first went through
+        }
+        plugin.trades().offer(session, player, stack, new TradeManager.Offer() {
+            private boolean hadConfirmation;
+
+            @Override
+            public boolean take() {
+                if (!stack.equals(from.getItem(slot)) || side.offered().size() >= plugin.gui().offerCapacity(player)) {
+                    return false;
+                }
+                hadConfirmation = anyConfirmed(session);
+                from.setItem(slot, null);
+                return true;
+            }
+
+            @Override
+            public void offered() {
+                end();
+                changed(session, player, hadConfirmation);
+            }
+
+            @Override
+            public void kept(boolean failed) {
+                end();
+                if (failed && player.isOnline()) {
+                    plugin.messages().send(player, "offer-not-recorded");
+                }
+            }
+
+            private void end() {
+                moving.remove(slot);
+                if (moving.isEmpty()) {
+                    beingOffered.remove(player.getUniqueId(), moving);
+                }
+            }
+        });
     }
 
     private void handleTopClick(InventoryClickEvent event, Player player,
@@ -180,6 +225,10 @@ public final class TradeListener implements Listener {
     // only announce a cleared confirmation when there was one, so players don't learn to ignore it
     private void afterChange(TradeSession session, Player actor, boolean hadConfirmation) {
         plugin.trades().persist(session);
+        changed(session, actor, hadConfirmation);
+    }
+
+    private void changed(TradeSession session, Player actor, boolean hadConfirmation) {
         plugin.gui().render(session);
         if (!hadConfirmation) {
             return;
@@ -236,12 +285,16 @@ public final class TradeListener implements Listener {
     public String leaveProfile(Player player, boolean forced) {
         plugin.trades().forgetRequests(player.getUniqueId());
         TradeSession session = plugin.trades().sessionOf(player);
-        if (session != null && !session.finished()) {
+        boolean cancelled = session != null && !session.finished();
+        if (cancelled) {
             awaitingCoins.remove(player.getUniqueId());
             cancel(session, player, true);
         }
         if (forced) {
-            return null;                         // enterProfile follows up on the saves
+            if (!cancelled) {                    // which saved them already
+                plugin.trades().saveUnsettled(player);
+            }
+            return null;
         }
         return plugin.trades().isSaving(player) ? plugin.messages().raw("still-saving") : null;
     }
@@ -250,10 +303,9 @@ public final class TradeListener implements Listener {
     public void enterProfile(Player player) {
         // an older RoyalSkyblock only tells afterwards, so requests are dropped here too
         plugin.trades().forgetRequests(player.getUniqueId());
-        // RoyalSkyblock writes in order: once a save asked for now is confirmed, the old profile's turn has passed
-        // too. If exactly that row could not be written, RoyalSkyblock logs it but can't tell us
-        plugin.trades().saveUnsettled(player);
-        if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+        plugin.trades().entered(player);
+        if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()
+                || !plugin.escrow().waitingElsewhere(player.getUniqueId()).isEmpty()) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
         }
     }
@@ -288,6 +340,26 @@ public final class TradeListener implements Listener {
             return;
         }
         deliverOwed(plugin, player, false);
+        tellElsewhere(plugin, player, false);
+    }
+
+    // items owed on another profile wait there, so what was traded on one never ends up on the next
+    private static void tellElsewhere(RoyalTradePlugin plugin, Player player, boolean claimed) {
+        Set<UUID> waiting = plugin.escrow().waitingElsewhere(player.getUniqueId());
+        if (waiting.isEmpty()) {
+            return;
+        }
+        plugin.profiles().names(player.getUniqueId()).thenAccept(names -> plugin.onMainThread(() -> {
+            String known = waiting.stream().map(names::get).filter(Objects::nonNull).sorted()
+                    .collect(Collectors.joining(", "));
+            if (!known.isEmpty()) {
+                plugin.messages().send(player, "claim-other-profile", Map.of("profile", known));
+            } else if (claimed && names.isEmpty()) {
+                plugin.messages().send(player, "claim-other-profile", Map.of("profile", "?"));   // could not be read
+            } else if (claimed) {
+                plugin.messages().send(player, "claim-profile-gone");
+            }
+        }));
     }
 
     /**
@@ -300,8 +372,10 @@ public final class TradeListener implements Listener {
             return;
         }
         if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
-            if (claimed) {
+            if (claimed && plugin.escrow().waitingElsewhere(player.getUniqueId()).isEmpty()) {
                 plugin.messages().send(player, "claim-nothing");
+            } else if (claimed) {
+                tellElsewhere(plugin, player, true);
             }
             return;
         }

@@ -57,7 +57,7 @@ class EconGuardHookTest {
     void anEconGuardThatValuesItemsGetsOneReport() {
         when(guard.recordTrade(any(), any(), any(), any(), any(), anyDouble(), anyDouble(), any(), any(), any(), any(),
                 any())).thenReturn(true);
-        hook.trade(a, b, 5, 0, List.of(), diamond);
+        hook.trade(a, b, 5, 0, 0, 0, List.of(), diamond);
         verify(guard).recordTrade(a.getUniqueId(), "a", b.getUniqueId(), "b", "trade", 5, 0, List.of(), null,
                 diamond, "1x DIAMOND", null);
         verify(guard, never()).recordItems(any(), any(), any(), any(), any(), any(), any(), any());
@@ -68,7 +68,7 @@ class EconGuardHookTest {
     @Test
     void anEconGuardWithItemTransfersGetsItemsAndCoinsApart() {
         when(guard.recordItems(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(true);
-        hook.trade(a, b, 5, 0, List.of(), diamond);
+        hook.trade(a, b, 5, 0, 0, 0, List.of(), diamond);
         verify(guard).recordItems(b.getUniqueId(), "b", a.getUniqueId(), "a", "trade", diamond, "1x DIAMOND", null);
         verify(guard).record(eq(a.getUniqueId()), any(), any(), any(), eq(5.0), eq(false), anyDouble(), any(), any(),
                 isNull(), any());
@@ -78,10 +78,21 @@ class EconGuardHookTest {
 
     @Test
     void anOlderEconGuardGetsTheItemsInTheMoneyRow() {
-        hook.trade(a, b, 0, 0, List.of(), diamond);
+        hook.trade(a, b, 0, 0, 0, 0, List.of(), diamond);
         verify(guard).record(eq(a.getUniqueId()), any(), any(), any(), eq(0.0), eq(true), anyDouble(), any(), any(),
                 contains("got 1x DIAMOND"), any());
         verify(guard).record(eq(b.getUniqueId()), any(), any(), any(), eq(0.0), eq(true), anyDouble(), any(), any(),
                 contains("gave 1x DIAMOND"), any());
+    }
+
+    @Test
+    void theTaxIsMoneyPaidToTheServer() {
+        when(guard.recordTrade(any(), any(), any(), any(), any(), anyDouble(), anyDouble(), any(), any(), any(), any(),
+                any())).thenReturn(true);
+        hook.trade(a, b, 95, 0, 5, 0, List.of(), diamond);
+        verify(guard).recordTrade(any(), any(), any(), any(), any(), eq(95.0), eq(0.0), any(), any(), any(), any(), any());
+        verify(guard).record(a.getUniqueId(), "a", "trade", "trade-tax", 5, false, Double.NaN, null, null, null, null);
+        verify(guard, never()).record(eq(b.getUniqueId()), any(), any(), any(), anyDouble(), anyBoolean(), anyDouble(),
+                any(), any(), any(), any());
     }
 }

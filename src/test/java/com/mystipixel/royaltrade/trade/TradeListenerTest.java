@@ -30,6 +30,8 @@ class TradeListenerTest {
     TradeListener listener;
     Player a, b;
     TradeSession session;
+    TradeManager.Offer offer;
+    boolean landsAtOnce = true;
     MockedStatic<Bukkit> bukkit;
 
     private static Player player(String name) {
@@ -65,6 +67,16 @@ class TradeListenerTest {
         a = player("a"); b = player("b");
         session = new TradeSession(a, b, 1);
         when(trades.sessionOf(a)).thenReturn(session);
+        // on record at once, as TradeManager does it
+        doAnswer(call -> {
+            offer = call.getArgument(3);
+            ItemStack stack = call.getArgument(2);
+            if (landsAtOnce && offer.take()) {
+                session.addItem(session.sideOf(a.getUniqueId()), stack);
+                offer.offered();
+            }
+            return null;
+        }).when(trades).offer(any(), any(), any(), any());
         bukkit = mockStatic(Bukkit.class);
         bukkit.when(Bukkit::getPluginManager).thenReturn(mock(org.bukkit.plugin.PluginManager.class));
         bukkit.when(() -> Bukkit.getPlayer(a.getUniqueId())).thenReturn(a);
@@ -263,6 +275,7 @@ class TradeListenerTest {
         when(event.getWhoClicked()).thenReturn(a);
         when(event.getView()).thenReturn(view);
         when(event.getClickedInventory()).thenReturn(bottom);
+        when(bottom.getItem(4)).thenReturn(clicked);
         when(event.getCurrentItem()).thenReturn(clicked);
         when(event.getSlot()).thenReturn(4);
         when(event.isCancelled()).thenReturn(cancelledBefore);
@@ -326,6 +339,24 @@ class TradeListenerTest {
         listener.onClick(event);
         verify(bottom).setItem(4, null);
         org.junit.jupiter.api.Assertions.assertEquals(1, session.sideOf(a.getUniqueId()).offered().size());
+    }
+    @Test void anItemStaysPutUntilItIsOnRecord() {
+        blocking(List.of());
+        landsAtOnce = false;
+        Inventory bottom = mock(Inventory.class);
+        InventoryClickEvent event = bottomClick(stack(), false, bottom);
+        listener.onClick(event);
+        listener.onClick(event);                             // impatient
+        verify(trades, times(1)).offer(any(), any(), any(), any());
+        verify(bottom, never()).setItem(anyInt(), any());
+        when(bottom.getItem(4)).thenReturn(null);            // dropped in the meantime
+        org.junit.jupiter.api.Assertions.assertFalse(offer.take());
+        verify(bottom, never()).setItem(anyInt(), any());
+        when(a.isOnline()).thenReturn(true);
+        offer.kept(true);
+        verify(plugin.messages()).send(a, "offer-not-recorded");
+        listener.onClick(event);
+        verify(trades, times(2)).offer(any(), any(), any(), any());
     }
     @Test void clearingTheListAllowsTaggedItems() {
         blocking(List.of());

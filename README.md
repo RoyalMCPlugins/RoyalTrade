@@ -91,6 +91,11 @@ items and limits would be worse. The log names the line. A broken `messages.yml`
 reported and the built-in version is used. On `/trade reload` a broken file keeps its last good values
 and you are told which one it is.
 
+New settings are added to `config.yml` at startup after an update, with their comments. Your own lines are not changed,
+and the file from before is kept next to it as `config.yml.bak-<date>`.
+
+Colour codes use `&`, and `&#RRGGBB` for any other colour.
+
 ---
 
 ## Commands
@@ -103,7 +108,7 @@ and you are told which one it is.
 /trade claim        Take items from a cancelled trade that did not fit at the time
 /trade log <player> [page]   A player's past trades, with trade history on           (royaltrade.log)
 /trade view <id>    Open a past trade; admins can click an item for a copy           (royaltrade.log)
-/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed (royaltrade.admin)
+/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed | release <player> (royaltrade.admin)
 /trade reload       Reload config and messages                                       (royaltrade.admin)
 ```
 
@@ -129,20 +134,29 @@ an item-for-item trade, which carries no coin amount, still shows what moved. An
 (2026.50.2 or newer) gets the whole trade in one report and checks the player who came out ahead. With
 an EconGuard that only tracks item transfers, the items each player gave are reported as item transfers of their own and the
 coins as a money row only when coins moved; an older EconGuard gets one money row with the items in
-its text.
+its text. With a coin tax, the trade is reported with the coins that arrived and the tax as `trade/trade-tax`, money
+that left the economy.
 
 When EconGuard's `enforcement.block-flagged-trades` is on, a flagged player cannot send, accept or
 complete a trade. The other player is only told they can't trade with that person right now.
 
 **RoyalSkyblock** keeps inventories in its own profile store, so RoyalTrade asks it to save a player as soon as
-trade items reach or leave them. Items that were handed over stay on record in `escrow.yml` until
-RoyalSkyblock confirms the save. A crash in between hands them over again instead of losing them.
+trade items reach or leave them. A trade completes once the offered items are known to be saved out of both
+inventories; if that takes longer than ten seconds it goes back to the players. Items that were handed over stay on
+record in `escrow.yml` until RoyalSkyblock confirms the save. The profile is saved with a note of the hand-overs it
+has, so after a crash RoyalTrade knows what is still owed. Without RoyalSkyblock the note is in the player's own file.
+An item leaves the inventory for the trade window once it is on record; if `escrow.yml` can't be written, it stays.
+When you copy a server to make a second one, leave out `escrow.yml`: it lists the first server's waiting items.
+RoyalTrade 2026.52.0 and older can't read this file. While items wait in it, such a version doesn't start; have players
+collect them with `/trade claim` before going back.
+
+Owed items belong to the profile that made the trade and wait until the player is on it. If that profile
+was deleted, `/trade admin release <player>` lets the player collect them on any profile that may trade.
 
 Profiles that may not trade, such as Ironman, are stopped when a request is sent, when it is accepted and
-again before the trade completes. Items owed from a cancelled trade wait until the player is on a profile that
-may trade. Changing profile ends an open trade first, so the offer returns to the profile it came from.
+again before the trade completes. Changing profile ends an open trade first, so the offer returns to the profile it came from.
 
-An older RoyalSkyblock (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
+RoyalSkyblock 2026.52.1 can't store the note yet; update both together. An older one (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
 blocks the typed `/trade` command on Ironman profiles.
 
 **PlaceholderAPI** gets `%royaltrade_in_trade%`, `%royaltrade_partner%`, `%royaltrade_requests_blocked%` and
