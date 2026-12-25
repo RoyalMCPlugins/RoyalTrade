@@ -140,11 +140,13 @@ trade items reach or leave them. A trade completes once the offered items are kn
 inventories; if that takes longer than ten seconds it goes back to the players. Items that were handed over stay on
 record in `escrow.yml` until RoyalSkyblock confirms the save. The profile is saved with a note of the hand-overs it
 has, so after a crash RoyalTrade knows what is still owed. Without RoyalSkyblock the note is in the player's own file.
-When you copy a server to make a second one, leave out `escrow.yml`: each server keeps its own.
+An item leaves the inventory for the trade window once it is on record; if `escrow.yml` can't be written, it stays.
+When you copy a server to make a second one, leave out `escrow.yml`: it lists the first server's waiting items.
+RoyalTrade 2026.52.0 and older can't read this file. While items wait in it, such a version doesn't start; have players
+collect them with `/trade claim` before going back.
 
-Owed items belong to the profile that made the trade and wait until the player is on it. If a profile is gone, or
-staff want to make an exception, `/trade admin release <player>` lets the player collect them on any profile that may
-trade.
+Owed items belong to the profile that made the trade and wait until the player is on it. If that profile
+was deleted, `/trade admin release <player>` lets the player collect them on any profile that may trade.
 
 Profiles that may not trade, such as Ironman, are stopped when a request is sent, when it is accepted and
 again before the trade completes. Changing profile ends an open trade first, so the offer returns to the profile it came from.

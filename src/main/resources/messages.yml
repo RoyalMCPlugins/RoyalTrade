@@ -87,6 +87,8 @@ claim-nothing: "&7No trade items are waiting for you."
 # Sent when EconGuard refuses a trade.
 trade-restricted-self: "&cYour account can't trade right now. Contact staff if you think this is a mistake."
 trade-restricted-other: "&cYou can't trade with {player} right now."
+# An item could not be put on record, for example because the disk is full. It stays in the inventory.
+offer-not-recorded: "&cThat item can't be offered right now. Try again in a moment."
 # The offered items could not be saved in time. The trade stays open.
 offer-not-saved: "&cThe server is still saving the offered items, so the trade did not go through. Try again in a moment."
 trade-restricted: "&cThis trade can't go ahead right now, so it was cancelled. Your items have been returned."
@@ -102,6 +104,8 @@ owed-none: "&7Nobody is owed trade items."
 owed-entry: "&f{player} &7is owed {count} stack(s)."
 released: "&a{player} can now collect {count} stack(s) on any profile that may trade."
 release-none: "&7{player} has no items waiting on another profile."
+# Only a deleted profile's items can be released.
+release-kept: "&e{player} still has the profile their items wait on, or their profiles could not be read. They get the items by switching to it."
 hold-unknown: "&cNo single hold starts with {id}."
 hold-title: "&eHold &f{id}&e: {first} and {second}"
 # One line per payment. {status} is SUCCESS, REJECTED, or IN_FLIGHT when the result is not known.

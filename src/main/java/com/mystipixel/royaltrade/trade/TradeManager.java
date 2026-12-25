@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 
 /**
@@ -63,6 +64,9 @@ public final class TradeManager {
     // the first offer change is written at once; later ones inside this window share one more write
     private static final long WRITE_WINDOW_TICKS = 10L;
     private static final long SAVE_RETRY_TICKS = 100L;
+    private static final long RECORD_WAIT_TICKS = 60L;
+    // each write has everything on record, so fast clicks share one
+    private static final long OFFER_WINDOW_TICKS = 4L;
     private static final int MOST_UNSETTLED = 100;
 
     private final PaymentJournal payments;
@@ -91,6 +95,10 @@ public final class TradeManager {
     private final Map<UUID, Visit> visits = new HashMap<>();
     // set at shutdown; a save answered after that may arrive on another thread and is ignored
     private volatile boolean closed;
+    private final List<Runnable> announced = new ArrayList<>();
+    private boolean offerWindowOpen;
+    // asked saves without an answer, over all visits of a player
+    private final Map<UUID, Integer> unanswered = new HashMap<>();
     private boolean writeWindowOpen;
     private boolean stagedInWindow;
     // target -> (requester -> sent at); several per target so a second request can't wipe the first
@@ -183,9 +191,68 @@ public final class TradeManager {
         }
     }
 
-    /** Note an item put into an offer, before {@link #persist}: the offer's own record covers it now. */
-    public void offered(Player player, ItemStack stack) {
-        escrow.offeredAgain(player.getUniqueId(), stack);
+    /** Moves an item from an inventory into an offer, once it is on record. */
+    public interface Offer {
+        /** Takes the item out of the inventory. False if it is not there any more, or no longer may be offered. */
+        boolean take();
+
+        /** It is in the offer. */
+        void offered();
+
+        /** It stays where it was. {@code failed} if it could not be written down in time. */
+        void kept(boolean failed);
+    }
+
+    /**
+     * Offer an item. It goes on record first and leaves the inventory when that record is on disk, normally a tick
+     * later: whenever the player is saved without it, a crash finds it in escrow.
+     */
+    public void offer(TradeSession session, Player player, ItemStack stack, Offer offer) {
+        UUID id = ids.get(session);
+        UUID owner = player.getUniqueId();
+        ItemStack offered = stack.clone();
+        String item = escrow.announce(id, owner, offered);
+        boolean[] done = {false};
+        Consumer<Boolean> keep = failed -> {
+            done[0] = true;
+            escrow.withdraw(id, owner, item);
+            scheduleWrite();
+            offer.kept(failed);
+        };
+        // a write that fails never lands
+        scheduler.later(() -> {
+            if (!done[0]) {
+                keep.accept(true);
+            }
+        }, RECORD_WAIT_TICKS);
+        announced.add(() -> {
+            if (done[0]) {
+                return;
+            }
+            if (!escrow.isAnnounced(id, owner, item) || sessionOf(player) != session || !session.editable() || !player.isOnline() || player.isDead()
+                    || !offer.take()) {
+                keep.accept(false);
+                return;
+            }
+            done[0] = true;
+            session.addItem(session.sideOf(owner), offered);
+            escrow.offeredAgain(owner, offered);
+            persist(session);
+            offer.offered();
+        });
+        if (!offerWindowOpen) {
+            writeAnnounced();
+        }
+    }
+
+    private void writeAnnounced() {
+        List<Runnable> waiting = List.copyOf(announced);
+        announced.clear();
+        offerWindowOpen = !waiting.isEmpty();
+        if (offerWindowOpen) {
+            escrow.whenDurable(escrow.saveStaged(), () -> waiting.forEach(Runnable::run));
+            scheduler.later(this::writeAnnounced, OFFER_WINDOW_TICKS);
+        }
     }
 
     /** Whether so many hand-overs to this player wait for a save that no more items should go in and out. */
@@ -193,8 +260,6 @@ public final class TradeManager {
         return escrow.unsettled(player.getUniqueId()) >= MOST_UNSETTLED;
     }
 
-    // not deferred: if an autosave or another plugin saves the player while the item they just offered
-    // is only staged in memory, a crash loses it
     private void scheduleWrite() {
         if (writeWindowOpen) {
             stagedInWindow = true;
@@ -258,6 +323,7 @@ public final class TradeManager {
 
     // a player whose escrow changed again since waits for that newer write
     private void saveDue() {
+        escrow.shortenNotes();
         long durable = escrow.durableSeq();
         List<UUID> due = new ArrayList<>();
         savesDue.entrySet().removeIf(entry -> {
@@ -284,6 +350,7 @@ public final class TradeManager {
         Visit visit = visitOf(player);
         int profile = visit.profile;
         visit.saving++;
+        unanswered.merge(id, 1, Integer::sum);
         // a disabled RoyalSkyblock answers false: the row it restores later is older than this change
         if (skyblockSave.canConfirm() || SkyblockProfiles.isDown()) {
             skyblockSave.saveNowAsync(id).thenAccept(saved ->
@@ -343,11 +410,12 @@ public final class TradeManager {
     }
 
     private void saveAnswered(Visit visit, Set<String> items, int profile, boolean saved) {
+        UUID id = visit.player.getUniqueId();
         visit.saving--;
+        unanswered.computeIfPresent(id, (player, saves) -> saves > 1 ? saves - 1 : null);
         if (closed) {
             return;
         }
-        UUID id = visit.player.getUniqueId();
         if (saved) {
             visit.failed = false;
             if (escrow.saved(id, items, profile == visit.profile)) {
@@ -364,6 +432,17 @@ public final class TradeManager {
             // every save of that visit is answered; what none of them stored is missing when they come back
             escrow.oweAgain(id, visit.leftWith);
             visits.remove(id, visit);
+        }
+        oweElsewhere(id);
+    }
+
+    // handed over on a profile they were moved from, and none of its saves went through
+    private void oweElsewhere(UUID player) {
+        if (!unanswered.containsKey(player)) {
+            Set<String> elsewhere = escrow.unsavedElsewhere(player);
+            if (!elsewhere.isEmpty()) {
+                escrow.oweAgain(player, elsewhere);
+            }
         }
     }
 
@@ -411,6 +490,7 @@ public final class TradeManager {
         UUID id = player.getUniqueId();
         List<ItemStack> carried = new ArrayList<>(Arrays.asList(player.getInventory().getContents()));
         carried.add(player.getItemOnCursor());
+        carried.addAll(Arrays.asList(player.getEnderChest().getContents()));     // saved with the inventory
         escrow.leaving(id, carried);
         Visit visit = visitOf(player);
         visit.left = true;
@@ -420,6 +500,7 @@ public final class TradeManager {
             savePlayer(player);
         } else if (visit.saving == 0) {
             visits.remove(id, visit);
+            oweElsewhere(id);
         }
     }
 
@@ -527,33 +608,23 @@ public final class TradeManager {
         }
         session.markCancelled();
         UUID id = ids.get(session);
-        boolean owed = false;
         if (id != null) {
             escrow.stage(id, offers(session));
-            owed = returnEscrow(id, session, session.a());
-            owed |= returnEscrow(id, session, session.b());
+            returnEscrow(id, session, session.a());
+            returnEscrow(id, session, session.b());
         }
         forget(session);            // one write: out of the trade's record, on record as handed back
-        if (owed) {
-            // an item offered a moment ago may be on no record yet, and it must be before its owner is saved
-            try {
-                escrow.flush();
-            } catch (RuntimeException e) {
-                logger.log(java.util.logging.Level.SEVERE, "Could not write escrow.yml after a cancelled trade; a"
-                        + " crash before it is written may lose what the players are still owed", e);
-            }
-        }
         saveInventories(session);
     }
 
-    private boolean returnEscrow(UUID id, TradeSession session, TradeSession.Side side) {
+    private void returnEscrow(UUID id, TradeSession session, TradeSession.Side side) {
         session.drainItems(side);
         Player player = Bukkit.getPlayer(side.playerId());
         // a player who dies with the window open gets the close during death handling, after the drops
         // were chosen and before the inventory is wiped, so anything added now would vanish. Owe it and
         // hand it over on respawn instead
         boolean here = player != null && player.isOnline() && !player.isDead();
-        return escrow.giveBack(id, side.playerId(), here ? player : null);
+        escrow.giveBack(id, side.playerId(), here ? player : null);
     }
 
     /**
@@ -565,6 +636,7 @@ public final class TradeManager {
         if (session.state() != TradeSession.State.SETTLING || !ids.containsKey(session)) {
             return Failure.NOT_SETTLING;
         }
+        escrow.withdrawAll(ids.get(session));
         if (escrow.awaitsSave(ids.get(session))) {
             // delivered now, a crash would leave the item with both players
             return Failure.NOT_SAVED;

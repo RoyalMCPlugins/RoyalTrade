@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.logging.Level;
@@ -118,16 +119,27 @@ final class StaffCommand {
                 Map.of("player", nameOf(id.toString()), "count", String.valueOf(stacks))));
     }
 
-    // for a player whose profile is gone, or who should get the items on another one
+    // for a player whose profile is gone
     private void release(CommandSender sender, String name) {
         Player online = Bukkit.getPlayerExact(name);
         OfflinePlayer known = online != null ? online : Bukkit.getOfflinePlayerIfCached(name);
-        int freed = known == null ? 0 : plugin.escrow().freeFromProfile(known.getUniqueId());
-        plugin.messages().send(sender, freed == 0 ? "release-none" : "released",
+        if (known == null || plugin.escrow().waitingElsewhere(known.getUniqueId()).isEmpty()) {
+            plugin.messages().send(sender, "release-none", Map.of("player", name));
+            return;
+        }
+        plugin.profiles().names(known.getUniqueId()).thenAccept(profiles ->
+                plugin.onMainThread(() -> release(sender, name, known.getUniqueId(), profiles.keySet())));
+    }
+
+    private void release(CommandSender sender, String name, UUID id, Set<UUID> profiles) {
+        // empty also when they could not be read
+        int freed = profiles.isEmpty() ? 0 : plugin.escrow().freeFromProfile(id, profiles);
+        plugin.messages().send(sender, freed == 0 ? "release-kept" : "released",
                 Map.of("player", name, "count", String.valueOf(freed)));
         if (freed > 0) {
             plugin.getLogger().info(sender.getName() + " let " + name + " collect " + freed
                     + " stack(s) of trade items on any profile.");
+            Player online = Bukkit.getPlayer(id);
             if (online != null) {
                 TradeListener.deliverOwed(plugin, online, false);
             }

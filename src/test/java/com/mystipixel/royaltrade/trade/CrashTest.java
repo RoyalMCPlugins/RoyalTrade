@@ -59,8 +59,8 @@ class CrashTest {
 
     @TempDir Path folder;
 
-    private record Row(List<String> items, String note) {
-        static final Row EMPTY = new Row(List.of(), "");
+    private record Row(List<String> items, Map<String, String> notes) {
+        static final Row EMPTY = new Row(List.of(), Map.of());
     }
 
     private record RowWrite(String key, Row row, List<CompletableFuture<Boolean>> waiting) {
@@ -81,7 +81,7 @@ class CrashTest {
         final Deque<RowWrite> queue = new ArrayDeque<>();
         final Player[] online = new Player[2];
         final List<ItemStack>[] carried = new List[]{new ArrayList<>(), new ArrayList<>()};
-        final String[] note = {"", ""};
+        final List<Map<String, String>> notes = List.of(new HashMap<>(), new HashMap<>());
         final int[] on = {0, 0};
         final boolean[] dead = {false, false};
         final List<Runnable> scheduled = new ArrayList<>();
@@ -89,8 +89,13 @@ class CrashTest {
         Escrow escrow;
         TradeManager trades;
         int starts;
+        boolean lastFailed;
 
-        World(long seed) throws Exception {
+        // a RoyalSkyblock without notes
+        final boolean old;
+
+        World(long seed, boolean old) throws Exception {
+            this.old = old;
             random = new Random(seed);
             for (int player = 0; player < 2; player++) {
                 for (int profile = 0; profile < 2; profile++) {
@@ -100,7 +105,7 @@ class CrashTest {
                         items.add(name);
                         mayBeOn.put(name, new HashSet<>(Set.of(profiles[player][profile])));
                     }
-                    stored.put(key(player, profile), new Row(items, ""));
+                    stored.put(key(player, profile), new Row(items, Map.of()));
                 }
             }
             start();
@@ -151,15 +156,22 @@ class CrashTest {
         }
 
         @Override public boolean supported() {
-            return true;
+            return !old;
         }
 
         @Override public String read(UUID player, String key) {
-            return online[index(player)] == null ? null : note[index(player)];
+            return old || online[index(player)] == null ? null : notes.get(index(player)).getOrDefault(key, "");
         }
 
         @Override public boolean write(UUID player, String key, String text) {
-            note[index(player)] = text;
+            if (old) {
+                return false;
+            }
+            if (text.isEmpty()) {
+                notes.get(index(player)).remove(key);
+            } else {
+                notes.get(index(player)).put(key, text);
+            }
             return true;
         }
 
@@ -171,7 +183,7 @@ class CrashTest {
             }
             CompletableFuture<Boolean> answer = new CompletableFuture<>();
             queue.add(new RowWrite(key(player, on[player]), new Row(
-                    carried[player].stream().map(ItemStack::toString).toList(), note[player]), List.of(answer)));
+                    carried[player].stream().map(ItemStack::toString).toList(), Map.copyOf(notes.get(player))), List.of(answer)));
             return answer;
         }
 
@@ -199,7 +211,8 @@ class CrashTest {
             Row row = latest(key(player, profile));
             carried[player].clear();
             row.items().forEach(name -> carried[player].add(FakeItems.stack(name, 1)));
-            note[player] = row.note();
+            notes.get(player).clear();
+            notes.get(player).putAll(row.notes());
         }
 
         void join(int player, int profile) {
@@ -217,6 +230,7 @@ class CrashTest {
 
         void changeProfile(int player) {
             cancelTrade(player);
+            trades.saveUnsettled(online[player]);
             save(player);
             load(player, 1 - on[player]);
             trades.entered(online[player]);
@@ -237,6 +251,9 @@ class CrashTest {
             when(player.isDead()).thenAnswer(call -> dead[i]);
             PlayerInventory inventory = mock(PlayerInventory.class, withSettings().stubOnly());
             when(player.getInventory()).thenReturn(inventory);
+            Inventory chest = probe();
+            when(chest.getContents()).thenReturn(new ItemStack[0]);
+            when(player.getEnderChest()).thenReturn(chest);
             when(inventory.getStorageContents()).thenAnswer(call -> carried[i].toArray(new ItemStack[0]));
             when(inventory.getContents()).thenAnswer(call -> carried[i].toArray(new ItemStack[0]));
             when(inventory.addItem(any(ItemStack[].class))).thenAnswer(call -> add(carried[i], call.getArguments()));
@@ -267,10 +284,11 @@ class CrashTest {
                     } else if (session.editable() && !carried[player].isEmpty()) {
                         ItemStack item = carried[player].get(random.nextInt(carried[player].size()));
                         story.add("offer " + item);
-                        session.addItem(session.sideOf(ids[player]), item);
-                        trades.offered(online[player], item);
-                        carried[player].remove(item);
-                        trades.persist(session);
+                        trades.offer(session, online[player], item, offer(player, item));
+                        if (random.nextInt(4) > 0) {
+                            story.add("escrow lands");
+                            disk.land(disk.requested());
+                        }
                     }
                 }
                 case 4 -> {
@@ -286,11 +304,11 @@ class CrashTest {
                 }
                 case 5, 6, 7 -> {
                     if (session != null && session.editable() && !(session.a().isEmpty() && session.b().isEmpty())) {
-                        List<String> toB = session.a().offered().stream().map(ItemStack::toString).toList();
-                        List<String> toA = session.b().offered().stream().map(ItemStack::toString).toList();
                         if (random.nextBoolean()) {
                             settleDown();
                         }
+                        List<String> toB = session.a().offered().stream().map(ItemStack::toString).toList();
+                        List<String> toA = session.b().offered().stream().map(ItemStack::toString).toList();
                         session.beginSettling(1);
                         TradeManager.Failure failure = trades.commit(session);
                         story.add("commit " + failure);
@@ -321,18 +339,17 @@ class CrashTest {
                     trades.deliver(online[player]);
                 }
                 case 12 -> {
-                    // an offer that is not on disk yet must not be in a saved inventory; see TradeManager.persist
-                    if (escrow.isDurable()) {
-                        story.add("autosave " + player);
-                        save(player);
-                    }
+                    story.add("autosave " + player);
+                    save(player);
                 }
                 case 13, 14, 18, 19 -> {
                     story.add("escrow lands");
                     disk.land(disk.durable() + 1 + random.nextInt(3));
                 }
                 case 15, 16, 20, 21, 22 -> {
-                    boolean fails = random.nextInt(8) == 0;
+                    // a store in trouble refuses a few saves in a row
+                    boolean fails = random.nextInt(8) == 0 || old && random.nextInt(4) > 0 && lastFailed;
+                    lastFailed = fails;
                     story.add("row " + (fails ? "fails" : "lands"));
                     landRow(fails);
                 }
@@ -342,6 +359,21 @@ class CrashTest {
                     due.forEach(Runnable::run);
                 }
             }
+        }
+
+        TradeManager.Offer offer(int player, ItemStack item) {
+            return new TradeManager.Offer() {
+                @Override public boolean take() {
+                    boolean there = carried[player].remove(item);
+                    story.add((there ? "offered " : "gone ") + item);
+                    return there;
+                }
+                @Override public void offered() {
+                }
+                @Override public void kept(boolean failed) {
+                    story.add("kept " + item);
+                }
+            };
         }
 
         // the seconds a trade normally waits after both confirmed
@@ -418,8 +450,8 @@ class CrashTest {
 
     private final Map<String, Integer> outcomes = new HashMap<>();
 
-    private void play(long seed) throws Exception {
-        World world = new World(seed);
+    private void play(long seed, boolean old) throws Exception {
+        World world = new World(seed, old);
         try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class, withSettings().stubOnly())) {
             bukkit.when(() -> Bukkit.getPlayer(any(UUID.class)))
                     .thenAnswer(call -> world.online[world.index(call.getArgument(0))]);
@@ -438,7 +470,7 @@ class CrashTest {
             String told = "seed " + seed + ": " + String.join("; ", world.story);
             assertEquals(world.mayBeOn.keySet(), found.keySet(), "lost. " + told);
             found.forEach((item, where) -> {
-                assertEquals(1, where.size(), item + " copied. " + told);
+                assertTrue(old || where.size() == 1, item + " copied. " + told);
                 assertTrue(world.mayBeOn.get(item).containsAll(where), item + " on the wrong profile. " + told);
             });
             world.story.stream().map(line -> line.split(" ")[0] + (line.startsWith("commit") ? line.substring(6) : ""))
@@ -451,10 +483,21 @@ class CrashTest {
         Logger.getLogger("test").setLevel(Level.SEVERE);
         int games = Integer.getInteger("royaltrade.crashes", 400);
         for (long seed = 1; seed <= games; seed++) {
-            play(seed);
+            play(seed, false);
         }
         // the test means nothing if the trades in it never went through
         assertTrue(outcomes.getOrDefault("commit NONE", 0) > games / 4, outcomes.toString());
         System.out.println("CrashTest " + outcomes);
+    }
+
+    /** Without notes a crash may repeat a hand-over, but nothing is ever lost. */
+    @Test
+    void anOlderRoyalSkyblockLosesNothing() throws Exception {
+        Logger.getLogger("test").setLevel(Level.SEVERE);
+        int games = Integer.getInteger("royaltrade.crashes", 400);
+        for (long seed = 1; seed <= games; seed++) {
+            play(seed, true);
+        }
+        assertTrue(outcomes.getOrDefault("commit NONE", 0) > games / 4, outcomes.toString());
     }
 }
