@@ -1,4 +1,4 @@
-# RoyalTrade messages. Colour codes use &. Reload with /trade reload.
+# RoyalTrade messages. Colour codes use & (and &#RRGGBB). Reload with /trade reload.
 # Leave a chat message empty ("") to stop it being sent.
 # A key missing here uses the default shipped in the jar.
 
