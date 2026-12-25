@@ -1,3 +1,24 @@
+## 2026.52.1 - 2026-12-25
+
+### Before you update
+- Back up `plugins/RoyalTrade/` first.
+- **If you use RoyalSkyblock, update it to 2026.52.2 at the same time.** With an older version trading works, but RoyalTrade logs a warning at startup.
+- **Before you go back to 2026.52.0,** let players collect their waiting items with `/trade claim`. While items wait in `escrow.yml`, the old version does not start. `/trade admin owed` shows who still has items waiting.
+- Settings that are missing in your `config.yml` are now added at startup, with their comments. Your own lines are not changed, and the old file is kept as `config.yml.bak-<date>`. This does not turn anything on.
+- When you copy a server to make a second one, leave out `escrow.yml`.
+
+### Features
+- Trade items that wait for a player belong to the RoyalSkyblock profile that made the trade. The player is told which profile to switch to.
+- `/trade admin release <player>` lets a player collect items from a profile that was deleted. It needs `royaltrade.admin`.
+- With a coin tax, the tax is reported to EconGuard as money that left the economy, and the trade with the coins that arrived.
+- Messages can use any colour with `&#RRGGBB`.
+
+### Fixes
+- Items stay correct after a crash, a restart or a profile change.
+- An item goes into the trade window only once it is on record. If it can't be recorded, for example because the disk is full, it stays in the inventory and the player is told.
+- A trade completes only once the offered items are saved. If that takes longer than about ten seconds, it does not go through, and the players can try again.
+- Trade history on MySQL can log in to MySQL 8 with the default settings. An unchanged old `properties` line works too. If you wrote your own line and the login is refused, add `allowPublicKeyRetrieval=true` to it.
+
 ## 2026.52.0 - 2026-12-24
 
 ### Before you update
