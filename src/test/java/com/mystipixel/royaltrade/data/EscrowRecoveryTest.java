@@ -194,7 +194,7 @@ class EscrowRecoveryTest {
     }
 
     // one player whose profile and note the test sets
-    private static final class Profiles implements SavedNotes {
+    private static class Profiles implements SavedNotes {
         UUID on = UUID.randomUUID();
         final Map<String, String> notes = new HashMap<>();
         String note(UUID player) { return notes.get(on + "/" + player); }
@@ -309,5 +309,84 @@ class EscrowRecoveryTest {
             store.entered(b);
             assertEquals(List.of(), store.pendingFor(b));
         }
+    }
+    @Test void anAnnouncedItemIsStillWithItsOwner() throws Exception {
+        Profiles profiles = new Profiles();
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), profiles, disk);
+        store.load(Set.of());
+        UUID owner = UUID.randomUUID(), trade = UUID.randomUUID();
+        store.announce(trade, owner, stack(3));
+        store.saveStaged();
+        assertFalse(store.awaitsSave(trade));                // not an offer yet
+        assertTrue(store.held(trade).isEmpty());
+        Escrow again = restarted(profiles, disk, Set.of());
+        again.entered(owner);
+        assertEquals(List.of(), again.pendingFor(owner));
+
+        int writes = disk.snapshots.size();
+        store.stage(trade, Map.of(owner, List.of(stack(3))));
+        store.saveStaged();
+        assertEquals(writes, disk.snapshots.size());         // it was on record already
+        store.withdrawAll(trade);
+        again = restarted(profiles, disk, Set.of());         // the note says it left the inventory
+        again.entered(owner);
+        assertEquals(List.of(3), amounts(again.pendingFor(owner)));
+    }
+    @Test void aWithdrawnItemIsForgotten() throws Exception {
+        Escrow store = open(SavedNotes.NONE);
+        UUID owner = UUID.randomUUID(), trade = UUID.randomUUID();
+        String id = store.announce(trade, owner, stack(3));
+        store.announce(trade, owner, stack(4));
+        store.withdraw(trade, owner, id);
+        store.withdrawAll(trade);
+        store.saveStaged();
+        store.stage(trade, Map.of(owner, List.of()));
+        assertFalse(store.giveBack(trade, owner, null));
+    }
+    @Test void aServerSetUpAsACopyLeavesTheNotesOfTheFirstAlone() throws Exception {
+        Profiles shared = new Profiles();
+        var disk = new FakeItems.FakeDisk();
+        Escrow first = FakeItems.escrow(Files.createDirectory(root.resolve("data")), shared, disk);
+        first.load(Set.of());
+        UUID owner = UUID.randomUUID();
+        Escrow copy = restarted(shared, disk, Set.of());     // set up before the trade
+        inAndOut(first, owner, stack(3));                    // saved with it, but the first server never hears of it
+        copy.entered(owner);
+        inAndOut(copy, owner, stack(5));
+        Escrow again = restarted(shared, disk, Set.of());
+        again.entered(owner);
+        assertEquals(List.of(), again.pendingFor(owner));
+    }
+    @Test void aProfileLeftByForceKeepsItsHandOversUntilOneOfItsOwnSavesAnswers() throws Exception {
+        Profiles profiles = new Profiles() {
+            @Override public boolean supported() { return false; }
+            @Override public String read(UUID player, String key) { return null; }
+        };
+        Escrow store = open(profiles);
+        UUID owner = UUID.randomUUID(), first = profiles.on;
+        inAndOut(store, owner, stack(3));
+        Set<String> asked = store.unsaved(owner);
+        assertEquals(1, asked.size());
+        profiles.on = UUID.randomUUID();
+        assertEquals(Set.of(), store.unsaved(owner));        // a save of the next profile says nothing about it
+        assertEquals(asked, store.unsavedElsewhere(owner));
+        store.leaving(owner, List.of());
+        store.oweAgain(owner, asked);
+        assertEquals(List.of(), store.pendingFor(owner));
+        profiles.on = first;
+        assertEquals(List.of(3), amounts(store.pendingFor(owner)));
+    }
+    @Test void onlyAFileWithItemsStopsAnOlderVersion() throws Exception {
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), SavedNotes.NONE, disk);
+        store.load(Set.of());
+        assertFalse(disk.snapshots.getLast().contains("escrow:"));
+        store.hold(UUID.randomUUID(), Map.of(UUID.randomUUID(), List.of(stack(3))));
+        // version 1 read every key in this section as a trade's id
+        var old = new org.bukkit.configuration.file.YamlConfiguration();
+        old.loadFromString(disk.snapshots.getLast());
+        assertThrows(IllegalArgumentException.class, () -> old.getConfigurationSection("escrow").getKeys(false).forEach(UUID::fromString));
+        assertFalse(restarted(SavedNotes.NONE, disk, Set.of()).outstanding().isEmpty());
     }
 }

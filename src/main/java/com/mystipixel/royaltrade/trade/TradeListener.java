@@ -44,6 +44,8 @@ public final class TradeListener implements Listener {
     private final Map<UUID, Inventory> expectedClose = new HashMap<>();
     // players at the coin prompt, so closing the window for it does not cancel the trade
     private final Set<UUID> awaitingCoins = new HashSet<>();
+    // slots whose item is on its way into an offer
+    private final Map<UUID, Set<Integer>> beingOffered = new HashMap<>();
 
     public TradeListener(RoyalTradePlugin plugin) {
         this.plugin = plugin;
@@ -118,13 +120,50 @@ public final class TradeListener implements Listener {
                 plugin.messages().send(player, "still-saving");
                 return;
             }
-            boolean hadConfirmation = anyConfirmed(session);
-            if (session.addItem(side, clicked)) {
-                plugin.trades().offered(player, clicked);
-                event.getClickedInventory().setItem(event.getSlot(), null);
-                afterChange(session, player, hadConfirmation);
-            }
+            offer(session, side, player, event.getClickedInventory(), event.getSlot(), clicked.clone());
         }
+    }
+
+    private void offer(TradeSession session, TradeSession.Side side, Player player, Inventory from, int slot,
+                       ItemStack stack) {
+        Set<Integer> moving = beingOffered.computeIfAbsent(player.getUniqueId(), k -> new HashSet<>());
+        if (!moving.add(slot)) {
+            return;                              // a second click before the first went through
+        }
+        plugin.trades().offer(session, player, stack, new TradeManager.Offer() {
+            private boolean hadConfirmation;
+
+            @Override
+            public boolean take() {
+                if (!stack.equals(from.getItem(slot)) || side.offered().size() >= plugin.gui().offerCapacity(player)) {
+                    return false;
+                }
+                hadConfirmation = anyConfirmed(session);
+                from.setItem(slot, null);
+                return true;
+            }
+
+            @Override
+            public void offered() {
+                end();
+                changed(session, player, hadConfirmation);
+            }
+
+            @Override
+            public void kept(boolean failed) {
+                end();
+                if (failed && player.isOnline()) {
+                    plugin.messages().send(player, "offer-not-recorded");
+                }
+            }
+
+            private void end() {
+                moving.remove(slot);
+                if (moving.isEmpty()) {
+                    beingOffered.remove(player.getUniqueId(), moving);
+                }
+            }
+        });
     }
 
     private void handleTopClick(InventoryClickEvent event, Player player,
@@ -186,6 +225,10 @@ public final class TradeListener implements Listener {
     // only announce a cleared confirmation when there was one, so players don't learn to ignore it
     private void afterChange(TradeSession session, Player actor, boolean hadConfirmation) {
         plugin.trades().persist(session);
+        changed(session, actor, hadConfirmation);
+    }
+
+    private void changed(TradeSession session, Player actor, boolean hadConfirmation) {
         plugin.gui().render(session);
         if (!hadConfirmation) {
             return;
@@ -247,7 +290,9 @@ public final class TradeListener implements Listener {
             cancel(session, player, true);
         }
         if (forced) {
-            return null;                         // enterProfile follows up on the saves
+            // while they still are on this profile: a later save is about the next one
+            plugin.trades().saveUnsettled(player);
+            return null;
         }
         return plugin.trades().isSaving(player) ? plugin.messages().raw("still-saving") : null;
     }

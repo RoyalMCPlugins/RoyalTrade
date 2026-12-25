@@ -93,11 +93,14 @@ public final class SkyblockProfiles implements Listener, SavedNotes {
             readNote = api.getMethod("profileNote", UUID.class, String.class);
             writeNote = api.getMethod("setProfileNote", UUID.class, String.class, String.class);
         } catch (ClassNotFoundException | NoSuchMethodException older) {
-            plugin.getLogger().info(featureBlocked == null
-                    ? "This RoyalSkyblock can't check trades itself; it only blocks the typed"
-                    + " /trade command on profiles that may not trade."
-                    : "This RoyalSkyblock can't keep a trade's record with the profile. Update it for exact"
-                    + " recovery after a crash.");
+            if (featureBlocked == null) {
+                plugin.getLogger().info("This RoyalSkyblock can't check trades itself; it only blocks the typed"
+                        + " /trade command on profiles that may not trade.");
+            }
+            Plugin skyblock = plugin.getServer().getPluginManager().getPlugin(PLUGIN);
+            plugin.getLogger().warning("RoyalSkyblock " + (skyblock == null ? "" : skyblock.getPluginMeta().getVersion()
+                    + " ") + "is older than this RoyalTrade needs. Trading works, but after a server crash the last"
+                    + " trades can't be restored exactly. Update RoyalSkyblock.");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             plugin.getLogger().log(Level.WARNING, "Could not hook into RoyalSkyblock's profile rules", e);
         }

@@ -515,6 +515,58 @@ class TradeManagerTest {
         when(escrow.durableSeq()).thenReturn(seq);
         landed.getValue().run();
     }
+    private TradeManager.Offer offering(ItemStack stack, boolean there) {
+        session.abortSettling();
+        TradeManager.Offer offer = mock(TradeManager.Offer.class);
+        when(offer.take()).thenReturn(there);
+        when(stack.clone()).thenReturn(stack);
+        when(escrow.saveStaged()).thenReturn(1L);
+        when(escrow.announce(any(), any(), any())).thenReturn("id");
+        manager.offer(session, a, stack, offer);
+        return offer;
+    }
+    @Test void anItemIsOfferedOnceItIsOnRecord() {
+        TradeManager.Offer offer = offering(mock(ItemStack.class), true);
+        verify(offer, never()).take();
+        assertEquals(1, session.a().offered().size());
+        landWrite(1L);
+        assertEquals(2, session.a().offered().size());
+        verify(offer).offered();
+        runScheduled();
+        verify(offer, never()).kept(anyBoolean());
+        verify(escrow, never()).withdraw(any(), any(), any());
+    }
+    @Test void anItemThatCannotBeRecordedStaysWithItsOwner() {
+        TradeManager.Offer offer = offering(mock(ItemStack.class), true);
+        runScheduled();                                      // time is up
+        verify(offer).kept(true);
+        verify(escrow).withdraw(manager.idOf(session), a.getUniqueId(), "id");
+        landWrite(1L);                                       // a later change got it written after all
+        verify(offer, never()).take();
+        assertEquals(1, session.a().offered().size());
+    }
+    @Test void anItemThatIsGoneOrWhoseTradeEndedIsNotOffered() {
+        TradeManager.Offer gone = offering(mock(ItemStack.class), false);
+        landWrite(1L);
+        verify(gone).kept(false);
+        TradeManager.Offer late = offering(mock(ItemStack.class), true);
+        manager.cancel(session);
+        landWrite(1L);
+        verify(late, never()).take();
+        verify(late).kept(false);
+    }
+    @Test void itemsHandedOverOnAProfileThatIsGoneAreOwedAgainWhenItsSaveFails() {
+        CompletableFuture<Boolean> answer = confirmedSaves(b);
+        UUID idb = b.getUniqueId();
+        when(escrow.unsaved(idb)).thenReturn(Set.of("with x"));
+        manager.saveUnsettled(b);
+        when(escrow.unsaved(idb)).thenReturn(Set.of());      // forced onto another profile
+        when(escrow.unsavedElsewhere(idb)).thenReturn(Set.of("with x"));
+        manager.entered(b);
+        verify(escrow, never()).oweAgain(any(), anySet());
+        answer.complete(false);
+        verify(escrow).oweAgain(idb, Set.of("with x"));
+    }
     @Test void theFirstChangeIsWrittenWithoutWaitingForTheScheduler() {
         when(escrow.saveStaged()).thenReturn(1L);
         manager.persist(session);

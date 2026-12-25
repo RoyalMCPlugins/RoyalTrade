@@ -87,6 +87,8 @@ claim-nothing: "&7No trade items are waiting for you."
 # Sent when EconGuard refuses a trade.
 trade-restricted-self: "&cYour account can't trade right now. Contact staff if you think this is a mistake."
 trade-restricted-other: "&cYou can't trade with {player} right now."
+# An item could not be put on record, for example because the disk is full. It stays in the inventory.
+offer-not-recorded: "&cThat item can't be offered right now. Try again in a moment."
 # The offered items could not be saved in time. The trade stays open.
 offer-not-saved: "&cThe server is still saving the offered items, so the trade did not go through. Try again in a moment."
 trade-restricted: "&cThis trade can't go ahead right now, so it was cancelled. Your items have been returned."

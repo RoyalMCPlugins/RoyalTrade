@@ -29,7 +29,7 @@ Confirmed recipient credits now precede item delivery. A failed first debit can 
 
 The receipt's `reason=trade:<session UUID>` identifies the matching `escrow.yml` section. Reconcile **all** debit/credit/refund legs (an `IN_FLIGHT` leg may never have been sent to the provider), then determine whether items were already delivered. `delivery=IN_FLIGHT` means inventory delivery may have started, not that it completed. Do not return an entire saved offer when some items may already be in a recipient's inventory.
 
-`handed-over` in `escrow.yml` lists items already put into a player's inventory whose save has not been confirmed yet. It normally empties within a second or two. Whatever is left there after a crash is owed to that player and handed over on their next join.
+`handed` in `escrow.yml` lists items already put into a player's inventory whose save has not been confirmed yet. It normally empties within a second or two. For what is left there after a crash, the player's next join tells whether their saved inventory has it; if not, they are owed it.
 
 Do not downgrade to a version unaware of payment holds with pending receipts: the old startup sweep could return already-paid escrow. Resolve holds first or restore a coordinated pre-upgrade data/provider backup.
 
