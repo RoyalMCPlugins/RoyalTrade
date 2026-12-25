@@ -52,7 +52,6 @@ import java.util.stream.Stream;
 public final class Escrow {
 
     private static final int VERSION = 2;
-    private static final int MOST_STORES = 200;
     private static final String TRADES = "trades";
     private static final String OWED = "owed";
     private static final String HANDED = "handed";
@@ -183,10 +182,11 @@ public final class Escrow {
     // staged changes that no write has picked up yet
     private boolean staged;
     private Write next = new Write();
-    // names this run's notes. A new one every start, so a server set up as a copy of another, with its escrow.yml,
+    // names this run's notes, and starts the ids of its items. A new one every start, so a server set up as a copy of another, with its escrow.yml,
     // never writes over the notes of the first
-    private final String store = newId();
-    // the runs before, whose notes may still tell about what is on record; newest first
+    private final String store = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+    private int items;
+    // the runs since the oldest item on record, whose notes may still tell about it; newest first
     private List<String> earlier = List.of();
 
     private final Map<UUID, Offers> trades = new LinkedHashMap<>();
@@ -195,6 +195,10 @@ public final class Escrow {
     // items put into an inventory that is not known to be saved with them
     private final Map<UUID, List<Item>> handed = new HashMap<>();
     private final Map<UUID, List<Retired>> retired = new HashMap<>();
+    // players whose note says something that the file may say by now
+    private final Set<UUID> noteworthy = new HashSet<>();
+    // players whose profile took no more notes; until they come back their records do without
+    private final Set<UUID> unnoted = new HashSet<>();
     // players whose records were settled against the note of the profile they are on
     private final Set<UUID> settled = new HashSet<>();
 
@@ -250,8 +254,8 @@ public final class Escrow {
         }
     }
 
-    private static String newId() {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+    private String newId() {
+        return store + "-" + ++items;
     }
 
     /**
@@ -322,11 +326,11 @@ public final class Escrow {
                 });
             }
         }
-        if (Stream.of(owed.values().stream(), handed.values().stream(),
+        int oldest = Stream.of(owed.values().stream(), handed.values().stream(),
                         trades.values().stream().flatMap(offers -> offers.byOwner.values().stream()))
-                .flatMap(Function.identity()).flatMap(List::stream).noneMatch(Item::noted)) {
-            earlier = List.of();
-        }
+                .flatMap(Function.identity()).flatMap(List::stream).filter(Item::noted)
+                .mapToInt(item -> earlier.indexOf(item.id().split("-")[0])).max().orElse(-1);
+        earlier = List.copyOf(earlier.subList(0, oldest + 1));
         return unfinished.size();
     }
 
@@ -400,7 +404,7 @@ public final class Escrow {
     private String snapshot() {
         YamlConfiguration data = new YamlConfiguration();
         data.set("version", VERSION);
-        data.set("stores", Stream.concat(Stream.of(store), earlier.stream()).limit(MOST_STORES).toList());
+        data.set("stores", Stream.concat(Stream.of(store), earlier.stream()).toList());
         trades.forEach((trade, offers) -> offers.profiles.forEach((owner, profile) -> {
             String path = TRADES + "." + trade + "." + owner;
             data.set(path + ".profile", profile == null ? null : profile.toString());
@@ -456,7 +460,7 @@ public final class Escrow {
 
     // whether the note of the inventory the player carries now can tell about their items
     private boolean canNote(UUID player) {
-        return notes.read(player, key()) != null;
+        return !unnoted.contains(player) && notes.read(player, key()) != null;
     }
 
     private boolean onNote(Item item, UUID profile) {
@@ -469,6 +473,7 @@ public final class Escrow {
      */
     public void entered(UUID player) {
         settled.remove(player);
+        unnoted.remove(player);
         settle(player);
         writeNote(player);
     }
@@ -544,10 +549,33 @@ public final class Escrow {
         // once the file says the item left a saved inventory, the note no longer has to
         given(player).filter(item -> onNote(item, profile) && !(item.saved() && onDisk(item.savedIn())))
                 .forEach(item -> out.add(item.id()));
-        if (!notes.write(player, key(), new Note(in, out).text())) {
-            logger.severe("Could not note the traded items of " + player + " next to their inventory. A crash before"
-                    + " the next change may repeat or undo a hand-over; see escrow.yml.");
+        String text = new Note(in, out).text();
+        if (text.isEmpty()) {
+            noteworthy.remove(player);
+        } else {
+            noteworthy.add(player);
         }
+        if (!notes.write(player, key(), text)) {
+            logger.warning("The profile of " + player + " takes no more notes. Their traded items are recorded without"
+                    + " until they join again.");
+            unnoted.add(player);
+            noteworthy.remove(player);
+            withoutNote(owed, player, profile);
+            withoutNote(handed, player, profile);
+            trades.values().forEach(offers -> withoutNote(offers.byOwner, player, profile));
+            staged = true;
+        }
+    }
+
+    // the record alone has to do: it repeats a hand-over rather than lose the item
+    private void withoutNote(Map<UUID, List<Item>> records, UUID player, UUID profile) {
+        records.computeIfPresent(player, (owner, items) -> items.stream().map(item -> !onNote(item, profile) ? item
+                : new Item(item.id(), item.stack(), item.profile(), false, item.saved(), item.savedIn())).toList());
+    }
+
+    /** After a write landed: takes out of the notes what the file says now, so that they end up empty. */
+    public void shortenNotes() {
+        List.copyOf(noteworthy).forEach(this::writeNote);
     }
 
     // what this player offered or is owed: everything on record that is not in their inventory
@@ -641,6 +669,13 @@ public final class Escrow {
         return item.id();
     }
 
+    /** Whether an item is still announced: settling the trade withdraws it. */
+    public boolean isAnnounced(UUID trade, UUID owner, String id) {
+        Offers record = trades.get(trade);
+        return record != null
+                && record.announced.getOrDefault(owner, List.of()).stream().anyMatch(item -> item.id().equals(id));
+    }
+
     /** An announced item stays with its owner after all. */
     public void withdraw(UUID trade, UUID owner, String id) {
         Offers record = trades.get(trade);
@@ -702,10 +737,12 @@ public final class Escrow {
      * without a note, which would be owed on top of it.
      */
     public void offeredAgain(UUID player, ItemStack stack) {
+        UUID profile = notes.profile(player);
         int left = stack.getAmount();
         List<Item> after = new ArrayList<>();
         for (Item item : handed.getOrDefault(player, List.of())) {
-            if (left <= 0 || item.noted() || !item.stack().isSimilar(stack)) {
+            if (left <= 0 || item.noted() || !Objects.equals(item.profile(), profile)
+                    || !item.stack().isSimilar(stack)) {
                 after.add(item);
                 continue;
             }
@@ -835,14 +872,14 @@ public final class Escrow {
     }
 
     /**
-     * Staff let a player collect items that wait on another profile, such as one that is gone. Items whose
-     * profile was never saved without them stay: they may still be in it. Returns how many stacks were freed.
+     * Staff let a player collect items that wait on a profile that is gone. On one that {@code exist}s they stay: only
+     * its own inventory can tell whether it has them already. Returns how many stacks were freed.
      */
-    public int freeFromProfile(UUID player) {
+    public int freeFromProfile(UUID player, Set<UUID> exist) {
         List<Item> after = new ArrayList<>();
         int freed = 0;
         for (Item item : owed.getOrDefault(player, List.of())) {
-            boolean free = item.saved() && !deliverable(item, player);
+            boolean free = item.saved() && !deliverable(item, player) && !exist.contains(item.profile());
             after.add(free ? item.of(null, false, next) : item);
             freed += free ? 1 : 0;
         }
@@ -865,7 +902,7 @@ public final class Escrow {
         UUID id = player.getUniqueId();
         settle(id);
         boolean noting = canNote(id);
-        if (noting ? !bind(id) : notes.supported()) {
+        if (noting ? !bind(id) : notes.supported() && !unnoted.contains(id)) {
             return 0;                            // supported but not there: their profile could not be loaded
         }
         int moved = 0;
@@ -1013,6 +1050,7 @@ public final class Escrow {
      */
     public void leaving(UUID player, List<ItemStack> carried) {
         settled.remove(player);
+        noteworthy.remove(player);
         UUID profile = notes.profile(player);
         List<Item> mine = handed.getOrDefault(player, List.of());
         if (mine.isEmpty()) {

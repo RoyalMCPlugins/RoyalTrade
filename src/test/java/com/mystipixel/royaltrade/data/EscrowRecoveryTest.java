@@ -219,9 +219,10 @@ class EscrowRecoveryTest {
         assertEquals(Set.of(first), store.waitingElsewhere(owner));
         assertEquals(Map.of(owner, 1), store.outstanding());
 
-        assertEquals(1, store.freeFromProfile(owner));       // staff
+        assertEquals(0, store.freeFromProfile(owner, Set.of(first, profiles.on)));
+        assertEquals(1, store.freeFromProfile(owner, Set.of(profiles.on)));     // it was deleted
         assertEquals(List.of(3), amounts(store.pendingFor(owner)));
-        assertEquals(0, store.freeFromProfile(owner));
+        assertEquals(0, store.freeFromProfile(owner, Set.of()));
     }
     @Test void aHeldTradesItemsBelongToTheProfilesThatTraded() throws Exception {
         Profiles profiles = new Profiles();
@@ -242,7 +243,7 @@ class EscrowRecoveryTest {
         UUID owner = UUID.randomUUID(), trade = UUID.randomUUID();
         store.stage(trade, Map.of(owner, List.of(stack(3))));
         String offered = profiles.note(owner);
-        assertTrue(offered.matches("in=;out=\\w+"), offered);
+        assertTrue(offered.matches("in=;out=[\\w-]+"), offered);
         assertTrue(store.awaitsSave(trade));
         store.saved(owner, store.unsaved(owner), true);
         assertFalse(store.awaitsSave(trade));
@@ -287,7 +288,7 @@ class EscrowRecoveryTest {
         store = restarted(profiles, disk, Set.of());
         profiles.on = UUID.randomUUID();
         store.entered(owner);
-        assertEquals(0, store.freeFromProfile(owner));
+        assertEquals(0, store.freeFromProfile(owner, Set.of()));
         assertEquals(List.of(), store.pendingFor(owner));
         profiles.on = first;
         store.entered(owner);
@@ -388,5 +389,94 @@ class EscrowRecoveryTest {
         old.loadFromString(disk.snapshots.getLast());
         assertThrows(IllegalArgumentException.class, () -> old.getConfigurationSection("escrow").getKeys(false).forEach(UUID::fromString));
         assertFalse(restarted(SavedNotes.NONE, disk, Set.of()).outstanding().isEmpty());
+    }
+    @Test void anItemIsStillFoundAfterManyRestarts() throws Exception {
+        Profiles profiles = new Profiles();
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), profiles, disk);
+        store.load(Set.of());
+        UUID owner = UUID.randomUUID();
+        store.stage(UUID.randomUUID(), Map.of(owner, List.of(stack(3))));   // the inventory is saved without it
+        store.saveStaged();
+        String file = disk.snapshots.getLast();
+        for (int start = 0; start < 300; start++) {
+            disk = new FakeItems.FakeDisk();
+            Path folder = Files.createDirectories(root.resolve("start"));
+            Files.writeString(folder.resolve("escrow.yml"), file);
+            store = FakeItems.escrow(folder, profiles, disk);
+            store.load(Set.of());
+            file = disk.snapshots.getLast();
+        }
+        store.entered(owner);
+        assertEquals(List.of(3), amounts(store.pendingFor(owner)));
+    }
+    @Test void runsNobodyNeedsAreForgotten() throws Exception {
+        Profiles profiles = new Profiles();
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), profiles, disk);
+        store.load(Set.of());
+        store.stage(UUID.randomUUID(), Map.of(UUID.randomUUID(), List.of(stack(3))));
+        store.saveStaged();
+        assertEquals(1, runs(disk));
+        disk = restart(profiles, disk);
+        assertEquals(2, runs(disk));
+        store = restarted(profiles, disk, Set.of());
+        assertEquals(1, store.outstanding().size());
+        var empty = new FakeItems.FakeDisk();
+        FakeItems.escrow(Files.createDirectory(root.resolve("other")), profiles, empty).load(Set.of());
+        assertEquals(1, runs(restart(profiles, empty)));
+    }
+    private FakeItems.FakeDisk restart(SavedNotes notes, FakeItems.FakeDisk disk) throws Exception {
+        Path folder = Files.createDirectories(root.resolve("next" + UUID.randomUUID()));
+        Files.writeString(folder.resolve("escrow.yml"), disk.snapshots.getLast());
+        var after = new FakeItems.FakeDisk();
+        FakeItems.escrow(folder, notes, after).load(Set.of());
+        return after;
+    }
+    private static int runs(FakeItems.FakeDisk disk) throws Exception {
+        var file = new org.bukkit.configuration.file.YamlConfiguration();
+        file.loadFromString(disk.snapshots.getLast());
+        return file.getStringList("stores").size();
+    }
+    @Test void theNoteEndsUpEmptyOnceTheFileIsWritten() throws Exception {
+        Profiles profiles = new Profiles();
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), profiles, disk);
+        store.load(Set.of());
+        UUID owner = UUID.randomUUID();
+        inAndOut(store, owner, stack(3));
+        store.saved(owner, store.unsaved(owner), true);
+        store.saveStaged();
+        store.shortenNotes();
+        assertNotEquals("", profiles.note(owner));
+        store.flush();
+        store.shortenNotes();
+        assertEquals("", profiles.note(owner));
+    }
+    @Test void aProfileThatTakesNoMoreNotesLosesNothing() throws Exception {
+        Profiles profiles = new Profiles() {
+            @Override public boolean write(UUID player, String key, String note) { return note.isEmpty(); }
+        };
+        var disk = new FakeItems.FakeDisk();
+        Escrow store = FakeItems.escrow(Files.createDirectory(root.resolve("data")), profiles, disk);
+        store.load(Set.of());
+        UUID owner = UUID.randomUUID();
+        store.stage(UUID.randomUUID(), Map.of(owner, List.of(stack(3))));
+        store.saveStaged();
+        store = restarted(profiles, disk, Set.of());
+        store.entered(owner);
+        assertEquals(List.of(3), amounts(store.pendingFor(owner)));
+    }
+    @Test void anOfferFromTheNextProfileLeavesTheHandOversOfTheLastAlone() throws Exception {
+        Profiles profiles = new Profiles() {
+            @Override public boolean supported() { return false; }
+            @Override public String read(UUID player, String key) { return null; }
+        };
+        Escrow store = open(profiles);
+        UUID owner = UUID.randomUUID();
+        inAndOut(store, owner, stack(3));
+        profiles.on = UUID.randomUUID();
+        store.offeredAgain(owner, stack(3));
+        assertEquals(1, store.unsavedElsewhere(owner).size());
     }
 }

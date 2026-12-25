@@ -71,6 +71,9 @@ class TradeManagerTest {
         when(p.isOnline()).thenReturn(true);
         PlayerInventory inv = mock(PlayerInventory.class);
         when(p.getInventory()).thenReturn(inv);
+        org.bukkit.inventory.Inventory chest = mock(org.bukkit.inventory.Inventory.class);
+        when(chest.getContents()).thenReturn(new ItemStack[0]);
+        when(p.getEnderChest()).thenReturn(chest);
         when(inv.getContents()).thenReturn(new ItemStack[41]);
         when(inv.getStorageContents()).thenReturn(new ItemStack[36]);
         when(inv.addItem(any(ItemStack[].class))).thenReturn(new HashMap<>());
@@ -522,6 +525,7 @@ class TradeManagerTest {
         when(stack.clone()).thenReturn(stack);
         when(escrow.saveStaged()).thenReturn(1L);
         when(escrow.announce(any(), any(), any())).thenReturn("id");
+        when(escrow.isAnnounced(any(), any(), eq("id"))).thenReturn(true);
         manager.offer(session, a, stack, offer);
         return offer;
     }
@@ -545,10 +549,33 @@ class TradeManagerTest {
         verify(offer, never()).take();
         assertEquals(1, session.a().offered().size());
     }
+    @Test void anItemWithdrawnByASettlementIsNotOfferedAfterIt() {
+        TradeManager.Offer offer = offering(mock(ItemStack.class), true);
+        when(escrow.isAnnounced(any(), any(), eq("id"))).thenReturn(false);
+        landWrite(1L);
+        verify(offer, never()).take();
+        verify(offer).kept(false);
+    }
+    @Test void fastClicksShareAWrite() {
+        TradeManager.Offer first = offering(mock(ItemStack.class), true);
+        TradeManager.Offer second = offering(mock(ItemStack.class), true);
+        TradeManager.Offer third = offering(mock(ItemStack.class), true);
+        verify(escrow, times(1)).saveStaged();
+        landWrite(1L);
+        verify(first).offered();
+        verify(second, never()).take();
+        when(escrow.saveStaged()).thenReturn(2L);
+        scheduled.get(1).run();                              // the end of the window
+        verify(escrow, atLeast(2)).saveStaged();
+        landWrite(2L);
+        verify(second).offered();
+        verify(third).offered();
+    }
     @Test void anItemThatIsGoneOrWhoseTradeEndedIsNotOffered() {
         TradeManager.Offer gone = offering(mock(ItemStack.class), false);
         landWrite(1L);
         verify(gone).kept(false);
+        runScheduled();
         TradeManager.Offer late = offering(mock(ItemStack.class), true);
         manager.cancel(session);
         landWrite(1L);

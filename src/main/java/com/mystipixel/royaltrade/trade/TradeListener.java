@@ -285,13 +285,15 @@ public final class TradeListener implements Listener {
     public String leaveProfile(Player player, boolean forced) {
         plugin.trades().forgetRequests(player.getUniqueId());
         TradeSession session = plugin.trades().sessionOf(player);
-        if (session != null && !session.finished()) {
+        boolean cancelled = session != null && !session.finished();
+        if (cancelled) {
             awaitingCoins.remove(player.getUniqueId());
             cancel(session, player, true);
         }
         if (forced) {
-            // while they still are on this profile: a later save is about the next one
-            plugin.trades().saveUnsettled(player);
+            if (!cancelled) {                    // which saved them already
+                plugin.trades().saveUnsettled(player);
+            }
             return null;
         }
         return plugin.trades().isSaving(player) ? plugin.messages().raw("still-saving") : null;

@@ -65,6 +65,8 @@ public final class TradeManager {
     private static final long WRITE_WINDOW_TICKS = 10L;
     private static final long SAVE_RETRY_TICKS = 100L;
     private static final long RECORD_WAIT_TICKS = 60L;
+    // each write has everything on record, so fast clicks share one
+    private static final long OFFER_WINDOW_TICKS = 4L;
     private static final int MOST_UNSETTLED = 100;
 
     private final PaymentJournal payments;
@@ -93,6 +95,10 @@ public final class TradeManager {
     private final Map<UUID, Visit> visits = new HashMap<>();
     // set at shutdown; a save answered after that may arrive on another thread and is ignored
     private volatile boolean closed;
+    private final List<Runnable> announced = new ArrayList<>();
+    private boolean offerWindowOpen;
+    // asked saves without an answer, over all visits of a player
+    private final Map<UUID, Integer> unanswered = new HashMap<>();
     private boolean writeWindowOpen;
     private boolean stagedInWindow;
     // target -> (requester -> sent at); several per target so a second request can't wipe the first
@@ -210,6 +216,7 @@ public final class TradeManager {
         Consumer<Boolean> keep = failed -> {
             done[0] = true;
             escrow.withdraw(id, owner, item);
+            scheduleWrite();
             offer.kept(failed);
         };
         // a write that fails never lands
@@ -218,11 +225,11 @@ public final class TradeManager {
                 keep.accept(true);
             }
         }, RECORD_WAIT_TICKS);
-        escrow.whenDurable(escrow.saveStaged(), () -> {
+        announced.add(() -> {
             if (done[0]) {
                 return;
             }
-            if (sessionOf(player) != session || !session.editable() || !player.isOnline() || player.isDead()
+            if (!escrow.isAnnounced(id, owner, item) || sessionOf(player) != session || !session.editable() || !player.isOnline() || player.isDead()
                     || !offer.take()) {
                 keep.accept(false);
                 return;
@@ -233,6 +240,19 @@ public final class TradeManager {
             persist(session);
             offer.offered();
         });
+        if (!offerWindowOpen) {
+            writeAnnounced();
+        }
+    }
+
+    private void writeAnnounced() {
+        List<Runnable> waiting = List.copyOf(announced);
+        announced.clear();
+        offerWindowOpen = !waiting.isEmpty();
+        if (offerWindowOpen) {
+            escrow.whenDurable(escrow.saveStaged(), () -> waiting.forEach(Runnable::run));
+            scheduler.later(this::writeAnnounced, OFFER_WINDOW_TICKS);
+        }
     }
 
     /** Whether so many hand-overs to this player wait for a save that no more items should go in and out. */
@@ -303,6 +323,7 @@ public final class TradeManager {
 
     // a player whose escrow changed again since waits for that newer write
     private void saveDue() {
+        escrow.shortenNotes();
         long durable = escrow.durableSeq();
         List<UUID> due = new ArrayList<>();
         savesDue.entrySet().removeIf(entry -> {
@@ -329,6 +350,7 @@ public final class TradeManager {
         Visit visit = visitOf(player);
         int profile = visit.profile;
         visit.saving++;
+        unanswered.merge(id, 1, Integer::sum);
         // a disabled RoyalSkyblock answers false: the row it restores later is older than this change
         if (skyblockSave.canConfirm() || SkyblockProfiles.isDown()) {
             skyblockSave.saveNowAsync(id).thenAccept(saved ->
@@ -388,11 +410,12 @@ public final class TradeManager {
     }
 
     private void saveAnswered(Visit visit, Set<String> items, int profile, boolean saved) {
+        UUID id = visit.player.getUniqueId();
         visit.saving--;
+        unanswered.computeIfPresent(id, (player, saves) -> saves > 1 ? saves - 1 : null);
         if (closed) {
             return;
         }
-        UUID id = visit.player.getUniqueId();
         if (saved) {
             visit.failed = false;
             if (escrow.saved(id, items, profile == visit.profile)) {
@@ -405,17 +428,21 @@ public final class TradeManager {
                 scheduler.later(() -> retrySave(visit), SAVE_RETRY_TICKS);
             }
         }
-        if (!visit.left && visit.saving == 0) {
-            // handed over on a profile they were moved from, and none of its saves went through
-            Set<String> elsewhere = escrow.unsavedElsewhere(id);
-            if (!elsewhere.isEmpty()) {
-                escrow.oweAgain(id, elsewhere);
-            }
-        }
         if (visit.left && visit.saving == 0) {
             // every save of that visit is answered; what none of them stored is missing when they come back
             escrow.oweAgain(id, visit.leftWith);
             visits.remove(id, visit);
+        }
+        oweElsewhere(id);
+    }
+
+    // handed over on a profile they were moved from, and none of its saves went through
+    private void oweElsewhere(UUID player) {
+        if (!unanswered.containsKey(player)) {
+            Set<String> elsewhere = escrow.unsavedElsewhere(player);
+            if (!elsewhere.isEmpty()) {
+                escrow.oweAgain(player, elsewhere);
+            }
         }
     }
 
@@ -463,19 +490,17 @@ public final class TradeManager {
         UUID id = player.getUniqueId();
         List<ItemStack> carried = new ArrayList<>(Arrays.asList(player.getInventory().getContents()));
         carried.add(player.getItemOnCursor());
+        carried.addAll(Arrays.asList(player.getEnderChest().getContents()));     // saved with the inventory
         escrow.leaving(id, carried);
         Visit visit = visitOf(player);
         visit.left = true;
-        Set<String> elsewhere = escrow.unsavedElsewhere(id);
-        Set<String> here = escrow.unsaved(id);
-        visit.leftWith = new HashSet<>(here);
-        visit.leftWith.addAll(elsewhere);
-        if (!here.isEmpty()) {
+        visit.leftWith = escrow.unsaved(id);
+        if (!visit.leftWith.isEmpty()) {
             scheduleWrite();
             savePlayer(player);
         } else if (visit.saving == 0) {
-            escrow.oweAgain(id, elsewhere);
             visits.remove(id, visit);
+            oweElsewhere(id);
         }
     }
 

@@ -78,6 +78,9 @@ class SettlementJournalTest {
         when(p.isOnline()).thenReturn(true);
         PlayerInventory inv = mock(PlayerInventory.class);
         when(p.getInventory()).thenReturn(inv);
+        org.bukkit.inventory.Inventory chest = mock(org.bukkit.inventory.Inventory.class);
+        when(chest.getContents()).thenReturn(new ItemStack[0]);
+        when(p.getEnderChest()).thenReturn(chest);
         when(inv.getStorageContents()).thenReturn(new ItemStack[36]);
         when(inv.addItem(any(ItemStack[].class))).thenAnswer(call -> {
             assertEquals("IN_FLIGHT", onDisk().getProperty("delivery"), "items moved before the delivery mark was on disk");

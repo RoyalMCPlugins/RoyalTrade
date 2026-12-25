@@ -145,9 +145,8 @@ When you copy a server to make a second one, leave out `escrow.yml`: it lists th
 RoyalTrade 2026.52.0 and older can't read this file. While items wait in it, such a version doesn't start; have players
 collect them with `/trade claim` before going back.
 
-Owed items belong to the profile that made the trade and wait until the player is on it. If a profile is gone, or
-staff want to make an exception, `/trade admin release <player>` lets the player collect them on any profile that may
-trade.
+Owed items belong to the profile that made the trade and wait until the player is on it. If that profile
+was deleted, `/trade admin release <player>` lets the player collect them on any profile that may trade.
 
 Profiles that may not trade, such as Ironman, are stopped when a request is sent, when it is accepted and
 again before the trade completes. Changing profile ends an open trade first, so the offer returns to the profile it came from.

@@ -251,6 +251,9 @@ class CrashTest {
             when(player.isDead()).thenAnswer(call -> dead[i]);
             PlayerInventory inventory = mock(PlayerInventory.class, withSettings().stubOnly());
             when(player.getInventory()).thenReturn(inventory);
+            Inventory chest = probe();
+            when(chest.getContents()).thenReturn(new ItemStack[0]);
+            when(player.getEnderChest()).thenReturn(chest);
             when(inventory.getStorageContents()).thenAnswer(call -> carried[i].toArray(new ItemStack[0]));
             when(inventory.getContents()).thenAnswer(call -> carried[i].toArray(new ItemStack[0]));
             when(inventory.addItem(any(ItemStack[].class))).thenAnswer(call -> add(carried[i], call.getArguments()));

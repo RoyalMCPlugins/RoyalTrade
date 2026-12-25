@@ -104,6 +104,8 @@ owed-none: "&7Nobody is owed trade items."
 owed-entry: "&f{player} &7is owed {count} stack(s)."
 released: "&a{player} can now collect {count} stack(s) on any profile that may trade."
 release-none: "&7{player} has no items waiting on another profile."
+# Only a deleted profile's items can be released.
+release-kept: "&e{player} still has the profile their items wait on, or their profiles could not be read. They get the items by switching to it."
 hold-unknown: "&cNo single hold starts with {id}."
 hold-title: "&eHold &f{id}&e: {first} and {second}"
 # One line per payment. {status} is SUCCESS, REJECTED, or IN_FLIGHT when the result is not known.
