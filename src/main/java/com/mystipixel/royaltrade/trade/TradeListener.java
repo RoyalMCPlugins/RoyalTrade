@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
 public final class TradeListener implements Listener {
 
     private static final long DELIVERY_RETRY_TICKS = 200L;
+    private static final long JOIN_DELAY_TICKS = 20L;
 
     private final RoyalTradePlugin plugin;
 
@@ -276,6 +277,10 @@ public final class TradeListener implements Listener {
             cancel(session, event.getPlayer(), false);
         }
         plugin.trades().leaving(event.getPlayer());
+        if (plugin.sync() != null) {
+            // once they are gone, another server may have what they are owed
+            Bukkit.getScheduler().runTaskLater(plugin, () -> plugin.sync().sync(), 2L);
+        }
     }
 
     /**
@@ -301,12 +306,27 @@ public final class TradeListener implements Listener {
 
     /** A profile finished loading, on join or after a change: what the player is owed may be handed over now. */
     public void enterProfile(Player player) {
-        // an older RoyalSkyblock only tells afterwards, so requests are dropped here too
         plugin.trades().forgetRequests(player.getUniqueId());
         plugin.trades().entered(player);
+        boolean shared = plugin.sync() != null;
         if (!plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()
-                || !plugin.escrow().waitingElsewhere(player.getUniqueId()).isEmpty()) {
-            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 20L);
+                || !shared && !plugin.escrow().waitingElsewhere(player.getUniqueId()).isEmpty()) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player, !shared), JOIN_DELAY_TICKS);
+        }
+        if (shared) {
+            plugin.sync().sync(reached -> {
+                if (Bukkit.getPlayer(player.getUniqueId()) == player) {
+                    tellElsewhere(plugin, player, false);
+                }
+            });
+        }
+    }
+
+    /** Something a player is owed came in from the shared database. */
+    public void arrived(UUID id) {
+        Player player = Bukkit.getPlayer(id);
+        if (player != null) {
+            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player, false), JOIN_DELAY_TICKS);
         }
     }
 
@@ -315,7 +335,7 @@ public final class TradeListener implements Listener {
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
         // with RoyalSkyblock the inventory is only there once the profile is loaded, see enterProfile
-        if (!plugin.profiles().announcesProfiles()) {
+        if (plugin.profiles().isPerPlayer()) {
             enterProfile(player);
         }
     }
@@ -327,25 +347,27 @@ public final class TradeListener implements Listener {
         if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
             return;
         }
-        Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), 1L);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player, true), 1L);
     }
 
-    private void deliverPending(Player player) {
+    private void deliverPending(Player player, boolean tellElsewhere) {
         // a quit inside the delay leaves this object dead; a rejoin schedules its own delivery
         if (Bukkit.getPlayer(player.getUniqueId()) != player) {
             return;
         }
         if (plugin.trades().deliveryWaits(player)) {
-            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player), DELIVERY_RETRY_TICKS);
+            Bukkit.getScheduler().runTaskLater(plugin, () -> deliverPending(player, tellElsewhere), DELIVERY_RETRY_TICKS);
             return;
         }
         deliverOwed(plugin, player, false);
-        tellElsewhere(plugin, player, false);
+        if (tellElsewhere) {
+            tellElsewhere(plugin, player, false);
+        }
     }
 
     // items owed on another profile wait there, so what was traded on one never ends up on the next
     private static void tellElsewhere(RoyalTradePlugin plugin, Player player, boolean claimed) {
-        Set<UUID> waiting = plugin.escrow().waitingElsewhere(player.getUniqueId());
+        Set<UUID> waiting = plugin.waitingElsewhere(player.getUniqueId());
         if (waiting.isEmpty()) {
             return;
         }
@@ -362,9 +384,35 @@ public final class TradeListener implements Listener {
         }));
     }
 
+    /** {@code /trade claim}: hands over what is here, and otherwise looks in the shared database if there is one. */
+    public static void claim(RoyalTradePlugin plugin, Player player) {
+        UUID id = player.getUniqueId();
+        if (plugin.profiles().isClosed(id)) {
+            plugin.messages().send(player, "trading-closed");
+            return;
+        }
+        if (plugin.sync() == null || !plugin.escrow().pendingFor(id).isEmpty()) {
+            deliverOwed(plugin, player, true);
+            if (plugin.sync() != null) {
+                plugin.sync().sync();            // more may come by itself, see arrived
+            }
+            return;
+        }
+        plugin.sync().sync(reached -> {
+            if (Bukkit.getPlayer(id) != player) {
+                return;
+            }
+            if (!reached && plugin.escrow().pendingFor(id).isEmpty()) {
+                plugin.messages().send(player, "claim-try-later");
+            } else {
+                deliverOwed(plugin, player, true);
+            }
+        });
+    }
+
     /**
-     * Give a player what they are owed from cancelled or interrupted trades, as far as it fits. Also
-     * {@code /trade claim}, which {@code claimed} answers even when there is nothing to hand over.
+     * Give a player what they are owed from cancelled or interrupted trades, as far as it fits.
+     * {@code claimed} if they asked for it, and so get an answer even when there is nothing to hand over.
      */
     public static void deliverOwed(RoyalTradePlugin plugin, Player player, boolean claimed) {
         // a dead player's inventory is wiped or replaced on respawn; the respawn delivers instead
@@ -372,7 +420,7 @@ public final class TradeListener implements Listener {
             return;
         }
         if (plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
-            if (claimed && plugin.escrow().waitingElsewhere(player.getUniqueId()).isEmpty()) {
+            if (claimed && plugin.waitingElsewhere(player.getUniqueId()).isEmpty()) {
                 plugin.messages().send(player, "claim-nothing");
             } else if (claimed) {
                 tellElsewhere(plugin, player, true);

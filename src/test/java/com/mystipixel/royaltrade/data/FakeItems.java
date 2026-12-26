@@ -42,7 +42,12 @@ public final class FakeItems {
 
     /** An escrow on a disk that the test controls. */
     public static Escrow escrow(java.nio.file.Path folder, SavedNotes notes, FakeDisk disk) {
-        return new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, notes, CODEC, disk);
+        return escrow(folder, notes, disk, System::currentTimeMillis);
+    }
+
+    public static Escrow escrow(java.nio.file.Path folder, SavedNotes notes, FakeDisk disk,
+                                java.util.function.LongSupplier clock) {
+        return new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, notes, CODEC, disk, clock);
     }
 
     /** Lands writes when told to, or when someone waits for them. */

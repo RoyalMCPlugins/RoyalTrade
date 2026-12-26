@@ -16,6 +16,7 @@ import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,25 +53,33 @@ public final class HistoryView implements Listener {
         this.logger = logger;
     }
 
-    /** {@code coins} are the two offers, formatted. */
-    public void open(Player viewer, TradeHistory.Details trade, String coinsA, String coinsB) {
+    /** {@code coins} are the two offers, formatted; the names of the profiles are null where there were none. */
+    public void open(Player viewer, TradeHistory.Details trade, String coinsA, String coinsB,
+                     String profileA, String profileB) {
         ItemStack[] itemsA = ItemStack.deserializeItemsFromBytes(trade.itemsA());
         ItemStack[] itemsB = ItemStack.deserializeItemsFromBytes(trade.itemsB());
         Shown shown = new Shown(trade.entry().id());
         shown.inventory = Bukkit.createInventory(shown, 2 * HALF, Text.chat(messages.raw("history-title")
                 .replace("{first}", trade.entry().nameA()).replace("{second}", trade.entry().nameB())));
         boolean copies = viewer.hasPermission(COPY_PERMISSION);
-        fill(shown, 0, trade.entry().nameA(), coinsA, itemsA, copies);
-        fill(shown, HALF, trade.entry().nameB(), coinsB, itemsB, copies);
+        fill(shown, 0, trade.entry().nameA(), coinsA, profileA, itemsA, copies);
+        fill(shown, HALF, trade.entry().nameB(), coinsB, profileB, itemsB, copies);
         viewer.openInventory(shown.inventory);
     }
 
-    private void fill(Shown shown, int from, String name, String coins, ItemStack[] items, boolean copies) {
+    private void fill(Shown shown, int from, String name, String coins, String profile, ItemStack[] items, boolean copies) {
         ItemStack label = new ItemStack(Material.PAPER);
         ItemMeta meta = label.getItemMeta();
         meta.itemName(Text.chat(messages.raw("history-gave").replace("{player}", name)));
-        Component amount = Text.chat(messages.raw("history-coins").replace("{amount}", coins));
-        meta.lore(copies ? List.of(amount, Text.chat(messages.raw("history-copy-hint"))) : List.of(amount));
+        List<Component> lore = new ArrayList<>();
+        lore.add(Text.chat(messages.raw("history-coins").replace("{amount}", coins)));
+        if (profile != null) {
+            lore.add(Text.chat(messages.raw("history-profile").replace("{profile}", profile)));
+        }
+        if (copies) {
+            lore.add(Text.chat(messages.raw("history-copy-hint")));
+        }
+        meta.lore(lore);
         label.setItemMeta(meta);
         shown.inventory.setItem(from, label);
         // a custom layout could hold more than fits here; trades.log always lists everything

@@ -8,6 +8,12 @@ import java.util.UUID;
  */
 public interface SavedNotes {
 
+    /**
+     * Stands for the inventory of a time without RoyalSkyblock on a server that has used it. Once RoyalSkyblock is
+     * back that inventory is no profile's, so what belongs to it waits for staff.
+     */
+    UUID WITHOUT_PROFILES = new UUID(0L, 0L);
+
     /** For servers where nothing can be stored next to the inventory. */
     SavedNotes NONE = new SavedNotes() {
         @Override
@@ -47,6 +53,11 @@ public interface SavedNotes {
 
     /** The note that belongs to the inventory the player carries: blank if there is none, null if it can't be read. */
     String read(UUID player, String key);
+
+    /** The note in the player's own file, where a server without profiles keeps it. Null if there is no telling. */
+    default String readOwn(UUID player, String key) {
+        return null;
+    }
 
     /** Changes that note, to be stored by the inventory's next save. False if it was not kept. */
     boolean write(UUID player, String key, String note);

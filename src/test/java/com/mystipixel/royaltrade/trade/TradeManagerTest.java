@@ -86,7 +86,7 @@ class TradeManagerTest {
         assertEquals(1, session.a().offered().size());
         verify(b.getInventory(), never()).addItem(any(ItemStack[].class));
         verifyNoInteractions(log);
-        verify(guard, never()).trade(any(), any(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyList(), anyList());
+        verify(guard, never()).trade(any(), any(), any(), any(), anyDouble(), anyDouble(), anyDouble(), anyDouble(), anyList(), anyList());
         verify(skyblock, never()).saveNow(a.getUniqueId(), b.getUniqueId());
     }
     @Test void failedRefundCannotBeRetriedAsANewChargeOrCancelledForItems() {
@@ -261,7 +261,7 @@ class TradeManagerTest {
     }
     @Test void completedTradeIsReportedWithTheItemsEachSideGave() {
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
-        verify(guard).trade(eq(a), eq(b), eq(10.0), eq(20.0), eq(0.0), eq(0.0), argThat(l -> l.size() == 1), argThat(List::isEmpty));
+        verify(guard).trade(eq(a), any(), eq(b), any(), eq(10.0), eq(20.0), eq(0.0), eq(0.0), argThat(l -> l.size() == 1), argThat(List::isEmpty));
     }
     @Test void aSecondRequestDoesNotReplaceTheFirst() {
         Player c = player("c");
@@ -367,14 +367,23 @@ class TradeManagerTest {
         manager.leaving(b);                                  // still found by Bukkit.getPlayer
         verify(escrow).oweAgain(idb, Set.of("x"));
     }
-    @Test void owedItemsWaitWhileRoyalSkyblockIsOff() {
+    @Test void owedItemsWaitWhileTradingIsClosed() {
         assertFalse(manager.deliveryWaits(b));
-        org.bukkit.plugin.PluginManager plugins = mock(org.bukkit.plugin.PluginManager.class);
-        org.bukkit.plugin.Plugin off = mock(org.bukkit.plugin.Plugin.class);
-        when(plugins.getPlugin("RoyalSkyblock")).thenReturn(off);
-        bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
+        manager.closedFor(b.getUniqueId()::equals);
         assertTrue(manager.deliveryWaits(b));
+        assertFalse(manager.deliveryWaits(a));
         assertEquals(TradeManager.Failure.STOPPED, manager.commit(session));
+    }
+    @Test void aPlayerIsGoneOnceTheirLastSaveIsAnswered() {
+        CompletableFuture<Boolean> answer = confirmedSaves(b);
+        UUID idb = b.getUniqueId();
+        when(escrow.unsaved(idb)).thenReturn(Set.of("x"));
+        assertFalse(manager.isGone(idb));
+        manager.leaving(b);
+        bukkit.when(() -> Bukkit.getPlayer(idb)).thenReturn(null);
+        assertFalse(manager.isGone(idb));
+        answer.complete(true);
+        assertTrue(manager.isGone(idb));
     }
     @Test void anAnswerFromBeforeARelogOnlyCoversThatVisit() {
         CompletableFuture<Boolean> old = confirmedSaves(b);
@@ -732,7 +741,7 @@ class TradeManagerTest {
         verify(escrow, atLeastOnce()).saveStaged();
     }
     @Test void aReportThatFailsDoesNotFailTheTrade() {
-        doThrow(new IllegalStateException("log")).when(log).record(any(), any(), any(), any(), any(), anyDouble(), anyDouble());
+        doThrow(new IllegalStateException("log")).when(log).record(any(), any(), any(), any(), any(), any(), any(), anyDouble(), anyDouble());
         assertEquals(TradeManager.Failure.NONE, manager.commit(session));
         assertTrue(session.finished());
     }

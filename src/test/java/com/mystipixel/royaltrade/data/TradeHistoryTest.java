@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class TradeHistoryTest {
     @TempDir Path folder;
     TradeHistory history;
-    UUID a = UUID.randomUUID(), b = UUID.randomUUID(), c = UUID.randomUUID();
+    UUID a = UUID.randomUUID(), profile = UUID.randomUUID(), b = UUID.randomUUID(), c = UUID.randomUUID();
 
     @BeforeEach void open() throws Exception {
         Logger logger = Logger.getLogger("test");
@@ -29,8 +29,8 @@ class TradeHistoryTest {
 
     private UUID trade(long at, UUID first, String nameA, UUID second, String nameB) {
         UUID id = UUID.randomUUID();
-        history.save(new TradeHistory.Details(new TradeHistory.Entry(id, at, nameA, nameB, 1.5, 0),
-                new byte[]{1, 2}, new byte[]{3}), first, second).join();
+        history.save(new TradeHistory.Details(new TradeHistory.Entry(id, at, first, nameA, second, nameB, 1.5, 0, profile, null),
+                new byte[]{1, 2}, new byte[]{3})).join();
         return id;
     }
     private static List<UUID> ids(List<TradeHistory.Entry> trades) {
@@ -50,12 +50,28 @@ class TradeHistoryTest {
         open();
         var found = history.find(id.toString().substring(0, 8)).join();
         assertEquals(id, found.entry().id());
+        assertEquals(profile, found.entry().profileA());
+        assertNull(found.entry().profileB());
+        assertEquals(a, found.entry().a());
         assertEquals(1.5, found.entry().coinsA());
         assertArrayEquals(new byte[]{1, 2}, found.itemsA());
         assertArrayEquals(new byte[]{3}, found.itemsB());
         assertNull(history.find("zzzzzzzz").join());
         trade(2, a, "Ann", b, "Bob");
         assertNull(history.find("").join());                 // matches both
+    }
+    @Test void aHistoryFromTheVersionBeforeGetsProfiles() throws Exception {
+        UUID id = trade(1, a, "Ann", b, "Bob");
+        close();
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + folder.resolve("history.db"));
+             var statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE royaltrade_trades DROP COLUMN a_profile");
+            statement.executeUpdate("ALTER TABLE royaltrade_trades DROP COLUMN b_profile");
+        }
+        open();
+        assertNull(history.find(id.toString()).join().entry().profileA());
+        trade(2, a, "Ann", b, "Bob");
+        assertEquals(profile, history.of(a, "Ann", 0, 1).join().getFirst().profileA());
     }
     @Test void onlyOldTradesAreDeleted() {
         trade(1, a, "Ann", b, "Bob");

@@ -63,6 +63,7 @@ class TradeListenerTest {
         when(plugin.gui()).thenReturn(mock(TradeGui.class));
         when(plugin.messages()).thenReturn(mock(MessageManager.class));
         when(plugin.profiles()).thenReturn(mock(com.mystipixel.royaltrade.hooks.SkyblockProfiles.class));
+        when(plugin.profiles().isPerPlayer()).thenReturn(true);
         listener = new TradeListener(plugin);
         a = player("a"); b = player("b");
         session = new TradeSession(a, b, 1);

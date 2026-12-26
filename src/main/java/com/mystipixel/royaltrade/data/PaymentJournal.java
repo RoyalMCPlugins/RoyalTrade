@@ -105,7 +105,8 @@ public final class PaymentJournal {
         begin(id, owner, other, reason, Map.of(), legs, delivery);
     }
 
-    private void begin(UUID id, UUID owner, UUID other, String reason, Map<String, String> context,
+    /** The same, with something to remember about it under {@code context.}. */
+    public synchronized void begin(UUID id, UUID owner, UUID other, String reason, Map<String, String> context,
                        List<Leg> legs, boolean delivery) {
         Properties existing = read(id);
         if (existing != null) {
