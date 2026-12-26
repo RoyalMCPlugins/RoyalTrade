@@ -68,6 +68,61 @@ class StaffCommandTest {
         assertFalse(run("log someone"));
         assertEquals(List.of(), command.complete(admin, new String[]{""}));
     }
+    @Test void removingRoyalSkyblockIsConfirmedOnPurpose() throws Exception {
+        var profiles = mock(com.mystipixel.royaltrade.hooks.SkyblockProfiles.class);
+        when(plugin.profiles()).thenReturn(profiles);
+        run("admin skyblock-removed");
+        verify(profiles, never()).confirmRemoval(any());
+        verify(messages).send(admin, "skyblock-removed-explain");
+        run("admin skyblock-removed confirm");
+        verify(messages).send(admin, "skyblock-removed-still-here");
+        when(profiles.confirmRemoval("admin")).thenReturn(true);
+        run("admin skyblock-removed confirm");
+        verify(messages).send(admin, "skyblock-removed-confirmed");
+    }
+    @Test void owedItemsInTheDatabaseAreCountedToo() {
+        UUID ann = UUID.randomUUID();
+        var sync = mock(com.mystipixel.royaltrade.data.OwedSync.class);
+        when(plugin.sync()).thenReturn(sync);
+        when(plugin.escrow().outstanding()).thenReturn(Map.of(ann, 2));
+        when(sync.outstanding()).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(Map.of(ann, 3)));
+        run("admin owed");
+        verify(messages).send(admin, "owed-entry", Map.of("player", ann.toString(), "count", "5"));
+        run("admin storage");
+        verify(messages).send(admin, "storage-mysql", Map.of("count", "3"));
+        when(sync.outstanding()).thenReturn(java.util.concurrent.CompletableFuture.failedFuture(new java.sql.SQLException()));
+        run("admin owed");
+        verify(messages).send(admin, "storage-unreachable");
+        verify(messages).send(admin, "owed-entry", Map.of("player", ann.toString(), "count", "2"));
+    }
+    @Test void doubtfulItemsAreOnlyHandedOutOnPurpose() {
+        UUID ann = UUID.randomUUID(), solo = UUID.randomUUID();
+        var profiles = mock(com.mystipixel.royaltrade.hooks.SkyblockProfiles.class);
+        when(plugin.profiles()).thenReturn(profiles);
+        when(profiles.names(ann)).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(Map.of(solo, "Solo")));
+        doAnswer(call -> { call.getArgument(0, Runnable.class).run(); return null; }).when(plugin).onMainThread(any());
+        when(plugin.escrow().waitingElsewhere(ann)).thenReturn(java.util.Set.of(UUID.randomUUID()));
+        when(plugin.escrow().doubtful(ann, java.util.Set.of(solo))).thenReturn(Collections.singletonList(null));
+        var known = mock(org.bukkit.OfflinePlayer.class);
+        when(known.getUniqueId()).thenReturn(ann);
+        bukkit.when(() -> Bukkit.getOfflinePlayerIfCached("Ann")).thenReturn(known);
+        run("admin release Ann");
+        verify(plugin.escrow()).freeFromProfile(ann, java.util.Set.of(solo), false);
+        verify(messages).send(eq(admin), eq("release-doubtful"), anyMap());
+        verify(messages, never()).send(eq(admin), eq("release-kept"), anyMap());
+        when(plugin.escrow().doubtful(ann, java.util.Set.of(solo))).thenReturn(List.of());
+        when(plugin.escrow().freeFromProfile(ann, java.util.Set.of(solo), true)).thenReturn(1);
+        when(plugin.getLogger()).thenReturn(java.util.logging.Logger.getLogger("test"));
+        run("admin release Ann doubtful");
+        verify(messages).send(admin, "released", Map.of("player", "Ann", "count", "1"));
+    }
+    @Test void aServerThatLeftItemsInItsDatabaseIsTold() {
+        run("admin storage");
+        verify(messages).send(admin, "storage-local");
+        when(plugin.escrow().usesDatabase()).thenReturn(true);
+        run("admin storage export");
+        verify(messages).send(admin, "storage-left-behind");
+    }
     @Test void theHistoryCommandsSayWhenItIsOff() {
         assertTrue(run("log someone"));
         verify(messages).send(admin, "history-off");

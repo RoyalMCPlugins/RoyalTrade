@@ -20,9 +20,17 @@ public final class TradeCompleteEvent extends Event {
     private final List<ItemStack> itemsReceived;
     private final double coinsGiven;
     private final double coinsReceived;
+    private final UUID profile;
+    private final UUID otherProfile;
 
     public TradeCompleteEvent(UUID tradeId, Player player, Player otherPlayer, List<ItemStack> itemsGiven,
                               List<ItemStack> itemsReceived, double coinsGiven, double coinsReceived) {
+        this(tradeId, player, otherPlayer, itemsGiven, itemsReceived, coinsGiven, coinsReceived, null, null);
+    }
+
+    public TradeCompleteEvent(UUID tradeId, Player player, Player otherPlayer, List<ItemStack> itemsGiven,
+                              List<ItemStack> itemsReceived, double coinsGiven, double coinsReceived,
+                              UUID profile, UUID otherProfile) {
         this.tradeId = tradeId;
         this.player = player;
         this.otherPlayer = otherPlayer;
@@ -30,6 +38,8 @@ public final class TradeCompleteEvent extends Event {
         this.itemsReceived = itemsReceived;
         this.coinsGiven = coinsGiven;
         this.coinsReceived = coinsReceived;
+        this.profile = profile;
+        this.otherProfile = otherProfile;
     }
 
     /** The id the trade has in {@code trades.log}. */
@@ -62,6 +72,16 @@ public final class TradeCompleteEvent extends Event {
     /** What {@link #getPlayer} was paid, after the server's coin tax if it has one. */
     public double getCoinsReceived() {
         return coinsReceived;
+    }
+
+    /** The RoyalSkyblock profile {@link #getPlayer} traded on. Null without RoyalSkyblock. */
+    public UUID getProfile() {
+        return profile;
+    }
+
+    /** The RoyalSkyblock profile {@link #getOtherPlayer} traded on. Null without RoyalSkyblock. */
+    public UUID getOtherProfile() {
+        return otherProfile;
     }
 
     private static List<ItemStack> copies(List<ItemStack> items) {

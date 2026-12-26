@@ -4,14 +4,19 @@ import com.mystipixel.royalcommon.config.MissingKeys;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
+import com.mystipixel.royalcommon.profile.ProfileKey;
+import com.mystipixel.royalcommon.profile.ProfileRows;
 import com.mystipixel.royalcommon.storage.Database;
 import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.DbExecutor;
+import com.mystipixel.royalcommon.storage.MainQueue;
 import com.mystipixel.royalcommon.storage.MainThread;
+import com.mystipixel.royalcommon.storage.TxRunner;
 import com.mystipixel.royalcommon.util.Startup;
 import com.mystipixel.royaltrade.command.TradeCommand;
 import com.mystipixel.royaltrade.config.TradeRules;
 import com.mystipixel.royaltrade.data.Escrow;
+import com.mystipixel.royaltrade.data.OwedSync;
 import com.mystipixel.royaltrade.data.TradeHistory;
 import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.gui.HistoryView;
@@ -33,10 +38,18 @@ import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.IOException;
 import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -47,6 +60,8 @@ public final class RoyalTradePlugin extends JavaPlugin {
 
     // names this plugin's bStats project, so it is fixed rather than configurable
     private static final int BSTATS_PLUGIN_ID = 33890;
+
+    private static final long SYNC_TICKS = 200L;
 
     // how much longer than the settle time a trade waits for its items to be saved; normally none
     private static final long SAVE_WAIT_MILLIS = 10_000L;
@@ -79,6 +94,8 @@ public final class RoyalTradePlugin extends JavaPlugin {
     // read by the log's writer thread
     private volatile boolean monthlyLog;
     private TradeHistory history;
+    // null while waiting items are kept in files only
+    private OwedSync sync;
     private HistoryView historyView;
 
     @Override
@@ -155,21 +172,34 @@ public final class RoyalTradePlugin extends JavaPlugin {
             getCommand("trade").setExecutor(command);
             getCommand("trade").setTabCompleter(command);
         }
-        getServer().getPluginManager().registerEvents(command, this);
         TradeListener listener = new TradeListener(this);
+        sync = openSync(listener);
+        trades.closedFor(profiles::isClosed);
+        try {
+            profiles.start(new SkyblockProfiles.Handler() {
+                @Override
+                public String leaving(Player player, boolean forced) {
+                    return listener.leaveProfile(player, forced);
+                }
+
+                @Override
+                public void entered(Player player) {
+                    listener.enterProfile(player);
+                }
+
+                @Override
+                public void changedHands(ProfileKey from, ProfileKey to, ProfileRows.Why why) {
+                    moveOwed(from, to, why);
+                }
+            }, escrow::hasProfileItems);
+        } catch (SQLException | IOException | RuntimeException e) {
+            getLogger().log(java.util.logging.Level.SEVERE, "Can't tell whose items are whose; disabling", e);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        getServer().getPluginManager().registerEvents(command, this);
         getServer().getPluginManager().registerEvents(listener, this);
         getServer().getPluginManager().registerEvents(profiles, this);
-        profiles.connect(new SkyblockProfiles.Handler() {
-            @Override
-            public String leaving(Player player, boolean forced) {
-                return listener.leaveProfile(player, forced);
-            }
-
-            @Override
-            public void entered(Player player) {
-                listener.enterProfile(player);
-            }
-        });
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             new TradePlaceholders(this).register();
         }
@@ -177,6 +207,9 @@ public final class RoyalTradePlugin extends JavaPlugin {
 
         // once a second is enough: the settle window is measured in seconds
         getServer().getScheduler().runTaskTimer(this, this::tickSettling, 20L, 20L);
+        if (sync != null) {
+            getServer().getScheduler().runTaskTimer(this, sync::tick, 1L, SYNC_TICKS);
+        }
 
         if (!economy.isPresent()) {
             getLogger().warning("No Vault economy found: items can be traded, coins cannot.");
@@ -200,6 +233,100 @@ public final class RoyalTradePlugin extends JavaPlugin {
             getLogger().log(java.util.logging.Level.SEVERE,
                     "Trade history is off until the next start; trades are still written to trades.log", e);
             return null;
+        }
+    }
+
+    // null for files only
+    private OwedSync openSync(TradeListener listener) {
+        String type = getConfig().getString("storage.type", "local").trim().toLowerCase(Locale.ROOT);
+        if (!type.equals("mysql") && !type.equals("mariadb")) {
+            if (!type.equals("local")) {
+                getLogger().severe("storage.type in config.yml is '" + type + "', which is neither local nor mysql."
+                        + " Using local files.");
+            }
+            if (escrow.usesDatabase() || escrow.isMoving()) {
+                getLogger().severe("This server kept waiting trade items in a database, and some may still be there."
+                        + " Players can't get those now. Set storage.type back to mysql, restart, type /trade admin"
+                        + " storage export, and only then change it to local.");
+            }
+            return null;
+        }
+        DatabaseSettings settings = DatabaseSettings.from(getConfig().getConfigurationSection("storage"))
+                .poolName("RoyalTrade-storage").mysqlDatabase("royaltrade").mysqlPoolSize(2).build();
+        return new OwedSync(escrow, toggles, new DbExecutor("RoyalTrade-storage", MainQueue.bukkit(this), getLogger()),
+                new OwedSync.Source() {
+                    private Database database;
+
+                    @Override
+                    public TxRunner open() throws SQLException {
+                        database = Database.open(settings, getDataFolder(), getLogger());
+                        return database.tx();
+                    }
+
+                    @Override
+                    public void close() {
+                        if (database != null) {
+                            database.close();
+                        }
+                    }
+                }, new OwedSync.Bytes() {
+                    @Override
+                    public byte[] write(ItemStack stack) {
+                        return stack.serializeAsBytes();
+                    }
+
+                    @Override
+                    public ItemStack read(byte[] stored) {
+                        return ItemStack.deserializeBytes(stored);
+                    }
+                }, new OwedSync.Players() {
+                    @Override
+                    public Map<UUID, UUID> here() {
+                        Map<UUID, UUID> here = new HashMap<>();
+                        for (Player player : getServer().getOnlinePlayers()) {
+                            if (profiles.isPerPlayer()) {
+                                here.put(player.getUniqueId(), null);
+                            } else if (profiles.profileLoaded(player)) {
+                                here.put(player.getUniqueId(), profiles.profile(player.getUniqueId()));
+                            }
+                        }
+                        return here;
+                    }
+
+                    @Override
+                    public boolean away(UUID player) {
+                        return trades.isGone(player);
+                    }
+
+                    @Override
+                    public void arrived(UUID player) {
+                        listener.arrived(player);
+                    }
+                }, getLogger());
+    }
+
+    // RoyalSkyblock says this once, so it is on disk when this returns
+    private void moveOwed(ProfileKey from, ProfileKey to, ProfileRows.Why why) {
+        List<ItemStack> moved = escrow.changeHands(from.player(), UUID.fromString(from.scope()),
+                to == null ? null : to.player(), to == null ? null : UUID.fromString(to.scope()));
+        if (!moved.isEmpty()) {
+            getLogger().info((to == null ? "Deleted trade items owed to " + from + ", whose place in the profile is gone: "
+                    : "Trade items owed to " + from + " now belong to " + to + " (" + why + "): ")
+                    + TradeLog.describe(moved));
+        }
+        List<ItemStack> doubtful = to == null ? List.of()
+                : escrow.doubtful(from.player(), UUID.fromString(from.scope()));
+        if (!doubtful.isEmpty()) {
+            getLogger().warning("Not moved from " + from + ", because the inventory that went to " + to + " may have"
+                    + " these after a crash: " + TradeLog.describe(doubtful) + ". If it doesn't, /trade admin release"
+                    + " hands them out.");
+        }
+        Player owner = to == null ? null : Bukkit.getPlayer(to.player());
+        if (owner != null && !moved.isEmpty()) {
+            TradeListener.deliverOwed(this, owner, false);
+        }
+        if (sync != null) {
+            sync.sync();
         }
     }
 
@@ -262,6 +389,12 @@ public final class RoyalTradePlugin extends JavaPlugin {
         }
         if (trades != null) {
             trades.close();
+        }
+        if (sync != null) {
+            sync.close();
+        }
+        if (profiles != null) {
+            profiles.stop();
         }
         if (escrow != null) {
             escrow.close();
@@ -445,6 +578,20 @@ public final class RoyalTradePlugin extends JavaPlugin {
             gui.forget(b);
             b.closeInventory();
         }
+    }
+
+    /** Null while waiting items are kept in files only. */
+    public OwedSync sync() {
+        return sync;
+    }
+
+    /** The player's other profiles on which trade items wait, here or in the shared database. */
+    public Set<UUID> waitingElsewhere(UUID player) {
+        Set<UUID> all = new HashSet<>(escrow.waitingElsewhere(player));
+        if (sync != null) {
+            all.addAll(sync.waitingElsewhere(player));
+        }
+        return all;
     }
 
     /** Null while the trade history is off. */

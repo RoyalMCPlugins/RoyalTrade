@@ -3,7 +3,6 @@ package com.mystipixel.royaltrade.command;
 import com.mystipixel.royaltrade.RoyalTradePlugin;
 import com.mystipixel.royaltrade.api.TradeAcceptEvent;
 import com.mystipixel.royaltrade.api.TradeRequestEvent;
-import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
 import com.mystipixel.royaltrade.trade.TradeSession;
 import com.mystipixel.royaltrade.util.Text;
 import net.kyori.adventure.text.Component;
@@ -73,7 +72,7 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
 
         // items owed from a cancelled trade belong to the player, so claiming needs no trade permission
         if (args.length == 1 && args[0].equalsIgnoreCase("claim")) {
-            com.mystipixel.royaltrade.trade.TradeListener.deliverOwed(plugin, player, true);
+            com.mystipixel.royaltrade.trade.TradeListener.claim(plugin, player);
             return true;
         }
         if (denying) {
@@ -97,7 +96,7 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
 
     /** Ask {@code target} to trade, or accept if they already asked. Tells the player what came of it. */
     private void requestOrAccept(Player player, Player target) {
-        if (SkyblockProfiles.isDown()) {
+        if (plugin.profiles().isClosed(player.getUniqueId())) {
             plugin.messages().send(player, "trading-closed");
             return;
         }
@@ -209,7 +208,7 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
         if (!plugin.rules().clickToTrade() || event.getHand() != EquipmentSlot.HAND || !player.isSneaking()
                 || !(event.getRightClicked() instanceof Player target)
                 || Bukkit.getPlayer(target.getUniqueId()) != target          // an NPC
-                || !player.hasPermission(TRADE_PERMISSION) || plugin.profiles().onlyStopsCommands()) {
+                || !player.hasPermission(TRADE_PERMISSION)) {
             return;
         }
         event.setCancelled(true);
@@ -269,7 +268,8 @@ public final class TradeCommand implements CommandExecutor, TabCompleter, Listen
             if (!second && "toggle".startsWith(prefix)) {
                 out.add("toggle");
             }
-            if (!second && "claim".startsWith(prefix) && !plugin.escrow().pendingFor(player.getUniqueId()).isEmpty()) {
+            if (!second && "claim".startsWith(prefix) && (plugin.sync() != null
+                    || !plugin.escrow().pendingFor(player.getUniqueId()).isEmpty())) {
                 out.add("claim");
             }
             for (Player online : Bukkit.getOnlinePlayers()) {

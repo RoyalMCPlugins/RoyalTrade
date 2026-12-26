@@ -34,6 +34,10 @@
             <id>royal-common</id>
             <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
         </repository>
+        <repository>
+            <id>royal-common-dev</id>
+            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev</url>
+        </repository>
     </repositories>
 
     <dependencies>
@@ -47,7 +51,14 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.1</version>
+            <version>2026.52.0-dev.10</version>
+        </dependency>
+        <dependency>
+            <groupId>com.github.joogiebear</groupId>
+            <artifactId>royal-common</artifactId>
+            <version>2026.52.0-dev.10</version>
+            <classifier>tests</classifier>
+            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>com.github.MilkBowl</groupId>
@@ -72,6 +83,12 @@
             <groupId>org.xerial</groupId>
             <artifactId>sqlite-jdbc</artifactId>
             <version>3.53.4.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <version>26.7.0</version>
             <scope>test</scope>
         </dependency>
         <!-- bStats is shaded (relocated) into the jar; it is not a library-loader artifact. -->

@@ -82,6 +82,21 @@ window, because players trust it.
 convenience ones. Requiring players to stand together makes selling for real money less convenient,
 and a playtime floor makes a throwaway alt created to receive a main account's wealth cost something.
 
+**Where data is kept.** `storage.type` is `local` (the default, files in the plugin's folder) or `mysql` (MySQL or MariaDB).
+With `mysql`, items that wait for a player who isn't on the server and the `/trade toggle` choice are kept in the database, so
+servers that share it hand over each other's items. Open trades and running payments always stay in local files, so a
+database that is down never stops trading: items just wait where they are until it is back.
+
+- From `local` to `mysql`: set it and restart. The files are taken over by themselves.
+- From `mysql` to `local`: type `/trade admin storage export` first, on every server. It brings that server's items back into its
+  files. Then set `local` and restart. The console warns when this was left out.
+- Do the same export before you take a server away for good, before you connect to another database, and before you go back to a
+  RoyalTrade without this setting.
+- Servers without RoyalSkyblock have separate inventories, so each one only hands over the items it owes itself. With
+  RoyalSkyblock on a shared database, any of them hands them over.
+- While items are on their way to or from one database, the server refuses to use another. The console says so.
+- `/trade admin storage` shows how much is waiting in the database. The trade history has its own setting, `history.storage`.
+
 All chat text is in `messages.yml`, and the trade window's title, layout, items and lore are in
 `gui/trade.yml`. A key missing from either file uses the default shipped in the jar, so files from
 an older version keep working without being rewritten.
@@ -108,7 +123,9 @@ Colour codes use `&`, and `&#RRGGBB` for any other colour.
 /trade claim        Take items from a cancelled trade that did not fit at the time
 /trade log <player> [page]   A player's past trades, with trade history on           (royaltrade.log)
 /trade view <id>    Open a past trade; admins can click an item for a copy           (royaltrade.log)
-/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed | release <player> (royaltrade.admin)
+/trade admin holds | hold <id> | resolve <id> <return|deliver|discard> <note> | owed | release <player> [doubtful] (royaltrade.admin)
+/trade admin storage [export]          Waiting items in the database, or take them out (royaltrade.admin)
+/trade admin skyblock-removed [confirm]  RoyalSkyblock was removed for good            (royaltrade.admin)
 /trade reload       Reload config and messages                                       (royaltrade.admin)
 ```
 
@@ -146,18 +163,32 @@ inventories; if that takes longer than ten seconds it goes back to the players. 
 record in `escrow.yml` until RoyalSkyblock confirms the save. The profile is saved with a note of the hand-overs it
 has, so after a crash RoyalTrade knows what is still owed. Without RoyalSkyblock the note is in the player's own file.
 An item leaves the inventory for the trade window once it is on record; if `escrow.yml` can't be written, it stays.
-When you copy a server to make a second one, leave out `escrow.yml`: it lists the first server's waiting items.
+When you copy a server to make a second one, leave out `escrow.yml`: it lists the first server's waiting items, and is how
+servers that share a database tell each other apart.
 RoyalTrade 2026.52.0 and older can't read this file. While items wait in it, such a version doesn't start; have players
 collect them with `/trade claim` before going back.
 
-Owed items belong to the profile that made the trade and wait until the player is on it. If that profile
-was deleted, `/trade admin release <player>` lets the player collect them on any profile that may trade.
+With RoyalSkyblock everything belongs to a profile: owed items wait until the player is on the profile that made the trade, and
+the trade history, `trades.log`, payment receipts and `TradeCompleteEvent` say which profiles traded. Without
+RoyalSkyblock everything belongs to the player, and there is nothing to set up.
+
+- Items a player was owed before RoyalSkyblock was added go to the first profile they join on that may trade.
+- When a coop member leaves, what they are owed there follows their other things: to the profile they are on, or to the member
+  who claims them. What was owed on a profile its owner deletes is deleted with it. The console lists the items.
+- If a profile is gone in another way, `/trade admin release <player>` lets the player collect its items on any profile that may trade.
+  After a crash it can be open whether the old profile's inventory had an item already. Such items are listed, and only
+  handed out when you add `doubtful`.
+- Only the server where a coop member leaves hears of it. Items another server still keeps in its own files stay with the old
+  profile, for `/trade admin release`. With a shared database that is rare.
+- If RoyalSkyblock is missing, fails to start or is too old on a server that used it, trading stays closed so that profiles don't
+  mix. When you removed it for good, type `/trade admin skyblock-removed confirm` and restart: each player then
+  gets what waits on any of their profiles. Items from such a time that are still waiting when RoyalSkyblock comes back
+  belong to no profile, and need `/trade admin release <player>`.
 
 Profiles that may not trade, such as Ironman, are stopped when a request is sent, when it is accepted and
 again before the trade completes. Changing profile ends an open trade first, so the offer returns to the profile it came from.
 
-RoyalSkyblock 2026.52.1 can't store the note yet; update both together. An older one (2026.52.0 or before) can't confirm saves or check trades. It is still asked to save, and only
-blocks the typed `/trade` command on Ironman profiles.
+RoyalSkyblock 2026.52.2 or newer is needed; with an older one trading stays closed and the console says so.
 
 **PlaceholderAPI** gets `%royaltrade_in_trade%`, `%royaltrade_partner%`, `%royaltrade_requests_blocked%` and
 `%royaltrade_owed%` (how many items are waiting for the player).

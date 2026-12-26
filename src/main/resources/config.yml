@@ -73,6 +73,25 @@ monthly-trade-log: false
 # payments are never deleted. 0 keeps everything.
 receipts-keep-days: 0
 
+# Where the items players are still owed, and who has /trade toggle on, are kept.
+# Changes here need a restart.
+storage:
+  # local: in this server's files. mysql: in a database (MySQL or MariaDB), so that servers
+  # sharing it hand over each other's items. Open trades always stay in local files.
+  # From local to mysql nothing needs to be done, the items move by themselves. Before going
+  # back to local, type /trade admin storage export.
+  type: local
+  mysql:
+    host: localhost
+    port: 3306
+    database: royaltrade
+    username: root
+    password: ""
+    # allowPublicKeyRetrieval lets MySQL 8 log in without SSL. With MySQL on another machine, use SSL if you can.
+    # The two timeouts, in milliseconds, end a connection that hangs.
+    properties: "useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=10000&socketTimeout=30000"
+    pool-size: 2
+
 # Keep every completed trade with its real items, for /trade log and /trade view.
 # Changes here need a restart.
 history:
