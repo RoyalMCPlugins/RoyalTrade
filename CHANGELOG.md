@@ -1,3 +1,32 @@
+## 2026.52.2 - 2026-12-26
+
+### Before you update
+- Back up `plugins/RoyalTrade/` first. If the trade history is in MySQL, back up that database too. The database user then needs the right `ALTER`.
+- **With RoyalSkyblock you need version 2026.52.2 or newer.** We recommend updating to 2026.52.4 at the same time. With an older one, or while RoyalSkyblock is missing or not running, trading is closed and the console says why.
+- Waiting items stay with the profile that made the trade. Items from before RoyalSkyblock was added go to the first profile the player joins on that may trade. Without RoyalSkyblock, everything still belongs to the player.
+- The new `storage` settings are added to your `config.yml` with their comments, after a backup. The default `local` keeps everything in files, as before.
+- You can go back to 2026.52.1. If you have switched to `storage.type: mysql`, first run `/trade admin storage export` on every server, set `local` and restart.
+- When you copy a server to make a second one, leave out `escrow.yml`.
+
+**If you remove RoyalSkyblock for good:** trading stays closed until staff run `/trade admin skyblock-removed confirm` and restart the server. This counts for all Royal plugins on that server. **Only confirm when no server on that database runs RoyalSkyblock any more.** Players then get the items that waited on any of their profiles.
+
+### Features
+- **Waiting items can be kept in a database** (`storage.type: mysql`). Servers with RoyalSkyblock that share it can hand over each other's items. `/trade toggle` then counts on all of them.
+- To switch, fill in `storage.mysql`, set the type and restart. The files are taken over by themselves. Open trades always stay in local files, so trading goes on when the database is down.
+- Servers without RoyalSkyblock can share the database too. Each one only hands over the items it owes itself.
+- `/trade admin storage` shows how many items wait in the database. `/trade admin storage export` brings that server's items back into its files. Do this before you go back to `local`, change the database or take a server away.
+- With RoyalSkyblock, `/trade log`, `/trade view`, `trades.log` and `/trade admin hold` show the profiles that traded.
+- When a coop member leaves, their waiting items go where the rest of their things go. When a profile is deleted, its waiting items are deleted with it. The console lists them.
+- `/trade admin release <player>` may name items that staff should check first. After checking, add `doubtful` to hand them out too.
+- Reports to EconGuard name the profiles of both players. This needs EconGuard 2026.52.2.
+- For developers: `TradeCompleteEvent` has `getProfile` and `getOtherProfile`.
+
+### Fixes
+- Waiting items are handled more safely.
+
+### Not tested
+- MariaDB. We tested with MySQL 8.4.
+
 ## 2026.52.1 - 2026-12-25
 
 ### Before you update
