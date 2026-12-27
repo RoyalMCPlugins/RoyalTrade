@@ -2,6 +2,7 @@ package com.mystipixel.royaltrade.data;
 
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import com.mystipixel.royalcommon.storage.TxRunner;
+import com.mystipixel.royaltrade.RoyalTradePlugin;
 import org.bukkit.inventory.ItemStack;
 
 import java.sql.SQLException;
@@ -244,7 +245,7 @@ public final class OwedSync {
             if (last != null && !last.equals(id)) {
                 throw new SQLException("some items are still on their way to or from the database this server used"
                         + " before. Connect it to that one until they have arrived. If it is gone for good, see"
-                        + " docs/payment-recovery.md");
+                        + " " + RoyalTradePlugin.PAYMENT_RECOVERY_GUIDE);
             }
             if (recovering) {
                 owed.recover(sending, received);

@@ -61,6 +61,10 @@ public final class RoyalTradePlugin extends JavaPlugin {
     // names this plugin's bStats project, so it is fixed rather than configurable
     private static final int BSTATS_PLUGIN_ID = 33890;
 
+    /** For console lines: the docs folder isn't part of the jar. */
+    public static final String PAYMENT_RECOVERY_GUIDE =
+            "https://github.com/RoyalMCPlugins/RoyalTrade/blob/main/docs/payment-recovery.md";
+
     private static final long SYNC_TICKS = 200L;
 
     // how much longer than the settle time a trade waits for its items to be saved; normally none
@@ -137,7 +141,7 @@ public final class RoyalTradePlugin extends JavaPlugin {
             }
             recovered = escrow.load(heldSessions);
             if (!heldSessions.isEmpty()) getLogger().severe(heldSessions.size()
-                    + " trade(s) held for payment reconciliation. See payments/pending and docs/payment-recovery.md.");
+                    + " trade(s) held for payment reconciliation. What to do: " + PAYMENT_RECOVERY_GUIDE);
         } catch (RuntimeException e) {
             getLogger().log(java.util.logging.Level.SEVERE, "Cannot load payment/escrow state safely; disabling", e);
             getServer().getPluginManager().disablePlugin(this);
