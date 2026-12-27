@@ -106,11 +106,11 @@ class EscrowRecoveryTest {
     }
     @Test void aFileFromANewerVersionIsLeftAlone() throws Exception {
         Path folder = Files.createDirectory(root.resolve("data"));
-        Files.writeString(folder.resolve("escrow.yml"), "version: 3\n");
+        Files.writeString(folder.resolve("escrow.yml"), "version: 4\n");
         var store = new Escrow(folder.toFile(), Logger.getLogger("test"), Runnable::run, SavedNotes.NONE);
         assertThrows(IllegalStateException.class, () -> store.load(Set.of()));
         store.close();
-        assertEquals("version: 3\n", Files.readString(folder.resolve("escrow.yml")));
+        assertEquals("version: 4\n", Files.readString(folder.resolve("escrow.yml")));
     }
 
     private static Set<String> names(List<ItemStack> items) {
@@ -219,10 +219,10 @@ class EscrowRecoveryTest {
         assertEquals(Set.of(first), store.waitingElsewhere(owner));
         assertEquals(Map.of(owner, 1), store.outstanding());
 
-        assertEquals(0, store.freeFromProfile(owner, Set.of(first, profiles.on)));
-        assertEquals(1, store.freeFromProfile(owner, Set.of(profiles.on)));     // it was deleted
+        assertEquals(0, store.freeFromProfile(owner, Set.of(first, profiles.on), false));
+        assertEquals(1, store.freeFromProfile(owner, Set.of(profiles.on), false));     // it was deleted
         assertEquals(List.of(3), amounts(store.pendingFor(owner)));
-        assertEquals(0, store.freeFromProfile(owner, Set.of()));
+        assertEquals(0, store.freeFromProfile(owner, Set.of(), false));
     }
     @Test void aHeldTradesItemsBelongToTheProfilesThatTraded() throws Exception {
         Profiles profiles = new Profiles();
@@ -288,7 +288,7 @@ class EscrowRecoveryTest {
         store = restarted(profiles, disk, Set.of());
         profiles.on = UUID.randomUUID();
         store.entered(owner);
-        assertEquals(0, store.freeFromProfile(owner, Set.of()));
+        assertEquals(0, store.freeFromProfile(owner, Set.of(), false));
         assertEquals(List.of(), store.pendingFor(owner));
         profiles.on = first;
         store.entered(owner);
@@ -478,5 +478,30 @@ class EscrowRecoveryTest {
         profiles.on = UUID.randomUUID();
         store.offeredAgain(owner, stack(3));
         assertEquals(1, store.unsavedElsewhere(owner).size());
+    }
+    @Test void itemsWithoutAProfileGoToTheFirstOneThePlayerIsOn() throws Exception {
+        UUID owner = UUID.randomUUID(), trade = UUID.randomUUID();
+        var disk = new FakeItems.FakeDisk();
+        Escrow before = FakeItems.escrow(Files.createDirectory(root.resolve("data")), SavedNotes.NONE, disk);
+        before.load(Set.of());
+        before.stage(trade, Map.of(owner, List.of(stack(3))));
+        before.giveBack(trade, owner, null);
+        before.saveStaged();
+        Profiles profiles = new Profiles();
+        Escrow store = restarted(profiles, disk, Set.of());
+        store.entered(owner);
+        assertEquals(List.of(3), amounts(store.pendingFor(owner)));
+    }
+    @Test void aLeavingMembersOwedItemsGoWithTheRestOfTheirThings() throws Exception {
+        Profiles profiles = new Profiles();
+        Escrow store = open(profiles);
+        UUID owner = UUID.randomUUID(), trade = UUID.randomUUID(), left = profiles.on, next = UUID.randomUUID();
+        store.stage(trade, Map.of(owner, List.of(stack(3))));
+        store.giveBack(trade, owner, null);
+        store.changeHands(owner, left, owner, next);
+        assertEquals(List.of(), store.pendingFor(owner));
+        profiles.on = next;
+        store.entered(owner);
+        assertEquals(List.of(3), amounts(store.pendingFor(owner)));
     }
 }

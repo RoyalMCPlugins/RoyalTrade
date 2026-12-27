@@ -41,6 +41,7 @@ class TradeCommandTest {
         when(plugin.messages()).thenReturn(messages);
         when(plugin.trades()).thenReturn(trades);
         when(plugin.econGuard()).thenReturn(mock(com.mystipixel.royaltrade.hooks.EconGuardHook.class));
+        when(plugin.profiles()).thenReturn(profiles);
         command = new TradeCommand(plugin);
         sender = player("sender");
         target = player("target");
@@ -140,7 +141,6 @@ class TradeCommandTest {
     final com.mystipixel.royaltrade.hooks.SkyblockProfiles profiles = mock(com.mystipixel.royaltrade.hooks.SkyblockProfiles.class);
     private org.bukkit.event.player.PlayerInteractEntityEvent click(boolean enabled) {
         when(plugin.rules()).thenReturn(new com.mystipixel.royaltrade.config.TradeRules(0, 0, 0, enabled, false, false));
-        when(plugin.profiles()).thenReturn(profiles);
         when(sender.isSneaking()).thenReturn(true);
         UUID id = target.getUniqueId();
         bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(target);
@@ -159,9 +159,10 @@ class TradeCommandTest {
                 .getAnnotation(org.bukkit.event.EventHandler.class);
         assertEquals(org.bukkit.event.EventPriority.LOWEST, handler.priority());     // RoyalSkyblock refuses at LOW
     }
-    @Test void sneakClickingIsOffWhenRoyalSkyblockOnlyStopsTheCommand() {
-        when(profiles.onlyStopsCommands()).thenReturn(true);
-        assertFalse(click(true).isCancelled());
+    @Test void nothingIsTradedWhileTradingIsClosed() {
+        when(profiles.isClosed(sender.getUniqueId())).thenReturn(true);
+        assertTrue(click(true).isCancelled());
+        verify(messages).send(sender, "trading-closed");
         verify(trades, never()).request(any(), any(), anyLong());
     }
     @Test void claimingNeedsNoTradePermission() {

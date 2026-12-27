@@ -11,7 +11,7 @@ The [Vault economy API](https://github.com/MilkBowl/VaultAPI/blob/master/src/mai
 
 ## Operator reconciliation
 
-1. `/trade admin holds` lists the held trades. `/trade admin hold <id>` shows each payment leg, the items still held, and whether they may already have been handed over.
+1. `/trade admin holds` lists the held trades. `/trade admin hold <id>` shows each payment leg, with RoyalSkyblock the profiles the players were on, the items still held, and whether they may already have been handed over.
 2. Compare the legs with the economy provider's history and the server log, and find out which ones really moved money. Pay or take back what is missing with your economy plugin's commands. RoyalTrade moves no money here. If the provider's history can't settle an unknown leg, keep the hold and escalate instead of guessing.
 3. If the hold says the items may have been handed over, look at both inventories first.
 4. `/trade admin resolve <id> <return|deliver|discard> <note>`, twice to confirm:
@@ -22,6 +22,10 @@ The [Vault economy API](https://github.com/MilkBowl/VaultAPI/blob/master/src/mai
 The items go to the players at once, or on their next join. The receipt moves to `payments/receipts/` with your name, note and choice under `resolved.*`, and the legs stay as they were found. Both players can trade again. If something can't be written, the hold stays; running the command again moves no item twice.
 
 Do not delete or move pending receipts, or edit `escrow.yml`, while the server runs.
+
+With `storage.type: mysql`, `escrow.yml` can also have `sending`, `received` and `moves`: items on their way to or from the database. They finish by themselves once the database can be reached. Restoring an older `escrow.yml` while the database keeps its newer state can bring items back twice or not at all, so restore both from the same moment.
+
+`database-id` names the database the file was last in step with. While items are on their way, the server refuses to use another database, because they could then arrive twice. Connect it to the former one again. Only if that database is gone for good: stop the server, remove the `database-id` line and start again. Items in `received` are then handed over here, items in `sending` go to the new database.
 
 ## Trade behavior
 

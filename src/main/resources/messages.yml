@@ -80,8 +80,10 @@ claim-other-profile: "&eTrade items are waiting on your profile &f{profile}&e. S
 claim-profile-gone: "&eYour waiting trade items belong to a profile you no longer have. Ask staff for help."
 # Shown when a RoyalSkyblock profile change has to wait for a trade's items to be saved.
 still-saving: "&cYour trade items are still being saved. Try again in a moment."
-# While RoyalSkyblock is installed but not running.
+# While RoyalSkyblock is installed but not running or too old, or is missing on a server that used it.
 trading-closed: "&cTrading is closed right now. Try again later."
+# With storage.type mysql, while the database can't be reached.
+claim-try-later: "&eYour waiting trade items can't be looked up right now. Try &f/trade claim &eagain in a moment."
 claim-nothing: "&7No trade items are waiting for you."
 
 # Sent when EconGuard refuses a trade.
@@ -96,7 +98,7 @@ trade-restricted: "&cThis trade can't go ahead right now, so it was cancelled. Y
 offer-refused: "&cSomething in the trade can no longer be traded, so it was cancelled. Your items have been returned."
 
 # Staff: /trade admin. {id} is the start of a hold's receipt id.
-admin-usage: "&7Usage: &f/trade admin holds&7, &fhold <id>&7, &fresolve <id> <return|deliver|discard> <note>&7, &fowed&7, &frelease <player>"
+admin-usage: "&7Usage: &f/trade admin holds&7, &fhold <id>&7, &fresolve <id> <return|deliver|discard> <note>&7, &fowed&7, &frelease <player> [doubtful]&7, &fstorage [export]&7, &fskyblock-removed [confirm]"
 holds-none: "&7No trades are on hold."
 holds-title: "&e{count} trade(s) on hold. &7/trade admin hold <id> shows one."
 holds-entry: "&f{id} &7{first} and {second}"
@@ -106,8 +108,12 @@ released: "&a{player} can now collect {count} stack(s) on any profile that may t
 release-none: "&7{player} has no items waiting on another profile."
 # Only a deleted profile's items can be released.
 release-kept: "&e{player} still has the profile their items wait on, or their profiles could not be read. They get the items by switching to it."
+# The profile is gone, and a crash left open whether its inventory had these. Whoever got that inventory has them then.
+release-doubtful: "&eNot handed out, because {player} or whoever got the inventory of the old profile may already have them: &f{items}&e. Look there first, then type &f/trade admin release {player} doubtful&e."
 hold-unknown: "&cNo single hold starts with {id}."
 hold-title: "&eHold &f{id}&e: {first} and {second}"
+# With RoyalSkyblock: the profile a player of the held trade was on.
+hold-profile: "&7{player} traded on profile &f{profile}"
 # One line per payment. {status} is SUCCESS, REJECTED, or IN_FLIGHT when the result is not known.
 hold-taken: "&7{step}: {amount} taken from {player}: &f{status}"
 hold-paid: "&7{step}: {amount} paid to {player}: &f{status}"
@@ -121,6 +127,21 @@ resolved: "&aHold {id} is resolved. Both players can trade again."
 resolve-failed: "&cThe hold could not be closed and stays in place. See the console."
 # Sent to both players of a trade staff resolved.
 hold-over: "&aStaff resolved your trade that was on hold. You can trade again."
+
+# Staff: /trade admin storage. {count} and {left} are stacks.
+storage-local: "&7Waiting trade items are kept in this server's files."
+storage-mysql: "&7Waiting trade items are kept in the database. &f{count} &7stack(s) are in it now."
+storage-left-behind: "&eWaiting trade items are kept in this server's files, but some may still be in the database it used before. Set storage.type back to mysql, restart, and type &f/trade admin storage export&e."
+storage-unreachable: "&cThe database can't be reached right now, so items in it are not counted here. See the console."
+storage-export-started: "&7Taking this server's waiting items out of the database..."
+storage-exported: "&aThis server's waiting items are in its own files. Set storage.type to local and restart now. &7{left} stack(s) of other servers stay in the database."
+storage-export-failed: "&cThe database can't be reached, so nothing has changed for the items still in it. See the console and try again."
+
+# Staff: /trade admin skyblock-removed.
+skyblock-removed-explain: "&eIf RoyalSkyblock was removed for good, confirm with /trade admin skyblock-removed confirm. From the next start each player has one inventory again, for all Royal plugins, and gets the trade items that wait on any of their profiles."
+skyblock-removed-confirmed: "&aNoted. From the next start trade items are per player."
+skyblock-removed-still-here: "&cRoyalSkyblock is on this server, so it wasn't removed."
+skyblock-removed-failed: "&cThat could not be written down. See the console."
 
 # Staff: /trade log and /trade view.
 history-off: "&cThe trade history is off. Turn on history in config.yml and restart."
@@ -136,6 +157,8 @@ history-in-game: "&cOnly players can open a trade."
 history-title: "&8{first} and {second}"
 history-gave: "&e{player} gave"
 history-coins: "&7Coins: &f{amount}"
+# With RoyalSkyblock: which profile it was.
+history-profile: "&7Profile: &f{profile}"
 history-copy-hint: "&7Click an item for a copy."
 history-copied: "&aYou got a copy. The original stays with its owner."
 history-copy-no-room: "&cNot enough room in your inventory."

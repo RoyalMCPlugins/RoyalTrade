@@ -1,26 +1,31 @@
 package com.mystipixel.royaltrade.hooks;
 
-import com.mystipixel.royalskyblock.api.ProfilePreSwitchEvent;
-import com.mystipixel.royalskyblock.api.ProfileSwitchEvent;
+import com.mystipixel.royalcommon.profile.ProfileKey;
+import com.mystipixel.royalcommon.profile.ProfileRows;
+import com.mystipixel.royalcommon.profile.ProfileScope;
+import com.mystipixel.royalcommon.profile.Skyblock;
+import com.mystipixel.royalcommon.profile.testing.PretendSkyblock;
 import com.mystipixel.royalskyblock.api.RoyalSkyblockApi;
 import com.mystipixel.royaltrade.api.TradeAcceptEvent;
 import com.mystipixel.royaltrade.api.TradeRequestEvent;
 import com.mystipixel.royaltrade.api.TradeSettleEvent;
+import com.mystipixel.royaltrade.data.SavedNotes;
 import org.bukkit.Bukkit;
-import org.bukkit.Server;
 import org.bukkit.entity.Player;
-import org.bukkit.event.Event;
 import org.bukkit.persistence.PersistentDataContainer;
-import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.Plugin;
-import org.bukkit.plugin.PluginManager;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,128 +33,162 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SkyblockProfilesTest {
 
-    final Plugin plugin = mock(Plugin.class);
+    private static final String KEY = "royaltrade:x";
+
+    @TempDir Path plugins;
+    final Logger logger = Logger.getLogger("SkyblockProfilesTest");
     final Player player = mock(Player.class);
+    final UUID id = UUID.randomUUID();
+    final Map<Object, Object> own = new HashMap<>();
     final SkyblockProfiles.Handler handler = mock(SkyblockProfiles.Handler.class);
-    final SkyblockProfiles profiles = new SkyblockProfiles(plugin);
-    final Map<Class<?>, EventExecutor> listeners = new HashMap<>();
+    MockedStatic<Bukkit> bukkit;
+    SkyblockProfiles profiles;
 
     @BeforeEach
     void setup() {
-        RoyalSkyblockApi.GATED.clear();
-        RoyalSkyblockApi.blocked = false;
-        RoyalSkyblockApi.active = null;
-        RoyalSkyblockApi.NOTES.clear();
-        RoyalSkyblockApi.PROFILES.clear();
-        Server server = mock(Server.class);
-        PluginManager plugins = mock(PluginManager.class);
-        when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
-        when(plugin.getServer()).thenReturn(server);
-        when(server.getPluginManager()).thenReturn(plugins);
-        doAnswer(call -> listeners.put(call.getArgument(0), call.getArgument(3)))
-                .when(plugins).registerEvent(any(), any(), any(), any(), any(), anyBoolean());
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
-        profiles.connect(handler);                   // no RoyalSkyblock yet
+        logger.setLevel(Level.OFF);
+        when(player.getUniqueId()).thenReturn(id);
+        PersistentDataContainer data = mock(PersistentDataContainer.class);
+        when(data.getOrDefault(any(), any(), any())).thenAnswer(call ->
+                own.getOrDefault(call.getArgument(0), call.getArgument(2)));
+        doAnswer(call -> own.put(call.getArgument(0), call.getArgument(2))).when(data).set(any(), any(), any());
+        doAnswer(call -> own.remove(call.getArgument(0))).when(data).remove(any());
+        when(player.getPersistentDataContainer()).thenReturn(data);
+        bukkit = mockStatic(Bukkit.class);
+        bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
     }
 
-    private void fire(Event event) throws Exception {
-        listeners.get(event.getClass()).execute(profiles, event);
+    @AfterEach
+    void close() {
+        bukkit.close();
+    }
+
+    // a server start; the folder remembers what earlier ones saw
+    private void start(Skyblock skyblock, boolean hasProfileItems) throws Exception {
+        Path folder = Files.createDirectories(plugins.resolve("RoyalTrade"));
+        Plugin plugin = mock(Plugin.class);
+        when(plugin.getDataFolder()).thenReturn(folder.toFile());
+        when(plugin.getLogger()).thenReturn(logger);
+        profiles = new SkyblockProfiles(plugin);
+        profiles.start(handler, () -> hasProfileItems, ProfileScope.builder(folder.toFile(), logger).skyblock(skyblock));
     }
 
     @Test
     void everyStepOfATradeIsGated() {
-        profiles.connect(getClass().getClassLoader());
+        RoyalSkyblockApi.GATED.clear();
+        new SkyblockProfiles(mock(Plugin.class)).gate(getClass().getClassLoader());
         assertEquals(Map.of(TradeRequestEvent.class, "trade", TradeAcceptEvent.class, "trade",
                 TradeSettleEvent.class, "trade"), RoyalSkyblockApi.GATED);
-        assertTrue(profiles.announcesProfiles());
+    }
+
+    @Test
+    void withoutRoyalSkyblockEverythingIsThePlayers() throws Exception {
+        start(new PretendSkyblock(Skyblock.State.ABSENT), false);
+        assertTrue(profiles.isPerPlayer());
+        assertFalse(profiles.hasProfiles());
+        assertFalse(profiles.isClosed(id));
         assertFalse(profiles.claimBlocked(player));
-        assertFalse(profiles.profileLoaded(player));
-        RoyalSkyblockApi.blocked = true;
-        RoyalSkyblockApi.active = UUID.randomUUID();
-        assertTrue(profiles.claimBlocked(player));
         assertTrue(profiles.profileLoaded(player));
+        assertNull(profiles.profile(id));
+        assertEquals("", profiles.read(id, KEY));
+        assertTrue(profiles.write(id, KEY, "in=a"));
+        assertEquals("in=a", profiles.read(id, KEY));
+        assertTrue(profiles.write(id, KEY, ""));
+        assertTrue(own.isEmpty());
+        assertNull(profiles.read(UUID.randomUUID(), KEY));      // offline
+    }
+
+    @Test
+    void withRoyalSkyblockEverythingIsTheProfiles() throws Exception {
+        PretendSkyblock skyblock = new PretendSkyblock();
+        start(skyblock, false);
+        skyblock.startJoining(id);
+        assertFalse(profiles.profileLoaded(player));
+        assertFalse(profiles.isClosed(id));                     // only loading
+        assertNull(profiles.read(id, KEY));
+        assertFalse(profiles.write(id, KEY, "in=a"));
+
+        UUID first = skyblock.create(id, "solo");
+        UUID second = skyblock.create(id, "ironman");
+        skyblock.block("ironman", "trade.claim");
+        skyblock.join(id, first);
+        verify(handler).entered(player);
+        assertEquals(first, profiles.profile(id));
+        assertTrue(profiles.hasProfiles());
+        assertTrue(profiles.write(id, KEY, "in=a"));
+        assertFalse(profiles.claimBlocked(player));
+        assertTrue(skyblock.switchTo(id, second));
+        assertEquals("", profiles.read(id, KEY));
+        assertTrue(profiles.claimBlocked(player));
+        assertTrue(own.isEmpty());
+        assertEquals(2, profiles.names(id).join().size());
     }
 
     @Test
     void aProfileChangeWaitsOnlyWhenItCan() throws Exception {
-        profiles.connect(getClass().getClassLoader());
-        ProfilePreSwitchEvent asked = new ProfilePreSwitchEvent(player, false);
-        fire(asked);
-        assertFalse(asked.isCancelled());
+        PretendSkyblock skyblock = new PretendSkyblock();
+        start(skyblock, false);
+        UUID first = skyblock.create(id, "solo");
+        UUID second = skyblock.create(id, "solo");
+        skyblock.join(id, first);
         when(handler.leaving(player, false)).thenReturn("wait");
-        fire(asked);
-        assertTrue(asked.isCancelled());
-        assertEquals("wait", asked.denyMessage);
-        fire(new ProfilePreSwitchEvent(player, true));
+        assertFalse(skyblock.switchTo(id, second));
+        assertEquals("wait", skyblock.lastDenyMessage());
+        skyblock.forceSwitch(id, second);
         verify(handler).leaving(player, true);
-        fire(new ProfileSwitchEvent(player));
-        verify(handler).entered(player);
+        assertEquals(second, profiles.profile(id));
     }
 
     @Test
-    void withoutTheApiNothingIsBlocked() {
-        profiles.connect(new ClassLoader(null) { });
-        assertFalse(profiles.announcesProfiles());
-        assertFalse(profiles.claimBlocked(player));
-        assertTrue(profiles.profileLoaded(player));
+    void whatAFormerCoopMemberIsOwedChangesHands() throws Exception {
+        PretendSkyblock skyblock = new PretendSkyblock();
+        start(skyblock, false);
+        UUID owner = UUID.randomUUID();
+        UUID coop = skyblock.create(owner, "coop");
+        UUID solo = skyblock.create(id, "solo");
+        skyblock.addMember(coop, id);
+        skyblock.join(id, coop);
+        skyblock.kick(coop, id, solo);
+        verify(handler).changedHands(ProfileKey.of(id, coop), ProfileKey.of(id, solo), ProfileRows.Why.COOP_PAYOUT);
+        skyblock.expire(coop, id);
+        verify(handler).changedHands(ProfileKey.of(id, coop), null, null);
     }
 
     @Test
-    void notesAreKeptWithTheProfile() throws Exception {
-        profiles.connect(getClass().getClassLoader());
-        UUID id = player.getUniqueId();
+    void aServerThatUsedProfilesStaysClosedWithoutThemUntilStaffSaySo() throws Exception {
+        PretendSkyblock skyblock = new PretendSkyblock();
+        start(skyblock, false);
+        skyblock.join(id, skyblock.create(id, "solo"));
+        profiles.profile(id);
+
+        start(new PretendSkyblock(Skyblock.State.ABSENT), true);
+        assertTrue(profiles.isClosed(id));
+        assertFalse(profiles.isPerPlayer());
+        assertNull(profiles.read(id, KEY));
+        assertTrue(profiles.confirmRemoval("admin"));
+
+        start(new PretendSkyblock(Skyblock.State.ABSENT), true);
+        assertTrue(profiles.isPerPlayer());
+        assertFalse(profiles.isClosed(id));
+        assertEquals(SavedNotes.WITHOUT_PROFILES, profiles.profile(id));
+        verify(handler, never()).changedHands(any(), any(), any());
+    }
+
+    @Test
+    void tradingIsClosedWhileRoyalSkyblockIsOffOrTooOld() throws Exception {
+        start(new PretendSkyblock(Skyblock.State.OFF), false);
+        assertTrue(profiles.isClosed(id));
         assertTrue(profiles.hasProfiles());
-        assertNull(profiles.read(id, "royaltrade:x"));                 // still loading
-        assertFalse(profiles.write(id, "royaltrade:x", "in=a"));
-
-        UUID first = RoyalSkyblockApi.active = UUID.randomUUID();
-        assertEquals(first, profiles.profile(id));
-        assertEquals("", profiles.read(id, "royaltrade:x"));
-        assertTrue(profiles.write(id, "royaltrade:x", "in=a"));
-        RoyalSkyblockApi.active = UUID.randomUUID();
-        assertEquals("", profiles.read(id, "royaltrade:x"));
-
-        RoyalSkyblockApi.PROFILES.add(new RoyalSkyblockApi.Info(first, "Apple"));
-        assertEquals(Map.of(first, "Apple"), profiles.names(id).get());
-    }
-
-    @Test
-    void withoutRoyalSkyblockNotesAreKeptInThePlayersOwnFile() {
-        UUID id = player.getUniqueId();
-        Map<Object, Object> stored = new HashMap<>();
-        PersistentDataContainer own = mock(PersistentDataContainer.class);
-        when(own.getOrDefault(any(), any(), any())).thenAnswer(call ->
-                stored.getOrDefault(call.getArgument(0), call.getArgument(2)));
-        doAnswer(call -> stored.put(call.getArgument(0), call.getArgument(2))).when(own).set(any(), any(), any());
-        doAnswer(call -> stored.remove(call.getArgument(0))).when(own).remove(any());
-        when(player.getPersistentDataContainer()).thenReturn(own);
-        PluginManager plugins = mock(PluginManager.class);
-        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
-            bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
-            assertNull(profiles.read(id, "royaltrade:x"));             // offline
-            bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(player);
-            assertFalse(profiles.hasProfiles());
-            assertNull(profiles.profile(id));
-            assertEquals("", profiles.read(id, "royaltrade:x"));
-            assertTrue(profiles.write(id, "royaltrade:x", "in=a"));
-            assertEquals("in=a", profiles.read(id, "royaltrade:x"));
-            assertTrue(profiles.write(id, "royaltrade:x", ""));
-            assertTrue(stored.isEmpty());
-
-            // a RoyalSkyblock that is off, or too old: the player's own file is not where the inventory comes from
-            when(plugins.getPlugin("RoyalSkyblock")).thenReturn(mock(Plugin.class));
-            assertNull(profiles.read(id, "royaltrade:x"));
-            assertFalse(profiles.write(id, "royaltrade:x", "in=a"));
-            assertTrue(profiles.hasProfiles());
-        }
+        start(new PretendSkyblock(Skyblock.State.TOO_OLD), false);
+        assertTrue(profiles.isClosed(id));
     }
 }

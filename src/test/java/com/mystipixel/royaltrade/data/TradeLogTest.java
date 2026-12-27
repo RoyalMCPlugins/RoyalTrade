@@ -27,7 +27,7 @@ class TradeLogTest {
         Locale.setDefault(Locale.GERMANY);
         try {
             TradeLog log = new TradeLog(folder.toFile(), () -> false, Logger.getLogger("test"));
-            log.record(UUID.randomUUID(), player("a"), player("b"), List.of(), List.of(), 1234.5, 0);
+            log.record(UUID.randomUUID(), player("a"), null, player("b"), null, List.of(), List.of(), 1234.5, 0);
             log.close();
         } finally {
             Locale.setDefault(previous);
@@ -40,7 +40,7 @@ class TradeLogTest {
     @Test void linesQueuedTogetherAreAllAppendedInOrder() throws Exception {
         TradeLog log = new TradeLog(folder.toFile(), () -> false, Logger.getLogger("test"));
         for (int i = 0; i < 50; i++) {
-            log.record(UUID.randomUUID(), player("a" + i), player("b"), List.of(), List.of(), i, 0);
+            log.record(UUID.randomUUID(), player("a" + i), null, player("b"), null, List.of(), List.of(), i, 0);
         }
         log.close();
         List<String> lines = Files.readAllLines(folder.resolve("trades.log"));
@@ -48,6 +48,17 @@ class TradeLogTest {
         for (int i = 0; i < 50; i++) {
             assertTrue(lines.get(i).contains(" a" + i + "("), lines.get(i));
         }
+    }
+
+    @Test void theProfilesAreNamedWhereThereAreAny() throws Exception {
+        TradeLog log = new TradeLog(folder.toFile(), () -> false, Logger.getLogger("test"));
+        UUID profile = UUID.randomUUID();
+        log.record(UUID.randomUUID(), player("a"), profile, player("b"), null, List.of(), List.of(), 0, 0);
+        log.record(UUID.randomUUID(), player("a"), null, player("b"), null, List.of(), List.of(), 0, 0);
+        log.close();
+        List<String> lines = Files.readAllLines(folder.resolve("trades.log"));
+        assertTrue(lines.get(0).endsWith("  profiles " + profile + " null"), lines.get(0));
+        assertFalse(lines.get(1).contains("profiles"), lines.get(1));
     }
 
     @Test void aMonthlyLogHasTheMonthInItsName() throws Exception {

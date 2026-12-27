@@ -11,7 +11,6 @@ import com.mystipixel.royaltrade.data.TradeHistory;
 import com.mystipixel.royaltrade.data.TradeLog;
 import com.mystipixel.royaltrade.hooks.EconGuardHook;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
-import com.mystipixel.royaltrade.hooks.SkyblockProfiles;
 import com.mystipixel.royaltrade.util.Inventories;
 import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import org.bukkit.Bukkit;
@@ -30,6 +29,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
+import java.util.function.Predicate;
 
 /**
  * Owns every live trade. {@link #commit} is the only place items and money move, in one synchronous
@@ -69,6 +69,10 @@ public final class TradeManager {
     private static final long OFFER_WINDOW_TICKS = 4L;
     private static final int MOST_UNSETTLED = 100;
 
+    // in a receipt, under "context."
+    public static final String OWNER_PROFILE = "owner-profile";
+    public static final String OTHER_PROFILE = "other-profile";
+
     private final PaymentJournal payments;
     private final Logger logger;
     private final Set<UUID> recoveryPlayers = new HashSet<>();
@@ -80,6 +84,7 @@ public final class TradeManager {
     private final Scheduler scheduler;
     // whether a stack may not be traded; re-asked at settlement so a reload or update applies to offers
     private java.util.function.Predicate<ItemStack> refused = stack -> false;
+    private Predicate<UUID> closed = player -> false;
     private DoubleSupplier taxPercent = () -> 0.0;
     private TradeHistory history;
 
@@ -94,7 +99,7 @@ public final class TradeManager {
     // players whose saves are being followed; the newest visit of each
     private final Map<UUID, Visit> visits = new HashMap<>();
     // set at shutdown; a save answered after that may arrive on another thread and is ignored
-    private volatile boolean closed;
+    private volatile boolean stopped;
     private final List<Runnable> announced = new ArrayList<>();
     private boolean offerWindowOpen;
     // asked saves without an answer, over all visits of a player
@@ -120,6 +125,14 @@ public final class TradeManager {
     /** What {@link #commit} re-checks every offered stack against before anything moves. */
     public void refuseItems(java.util.function.Predicate<ItemStack> refused) {
         this.refused = refused == null ? stack -> false : refused;
+    }
+
+    /**
+     * Whether a player's items are out of reach until staff do something, so that nothing may be handed over: see
+     * {@link com.mystipixel.royaltrade.hooks.SkyblockProfiles#isClosed}.
+     */
+    public void closedFor(Predicate<UUID> closed) {
+        this.closed = closed;
     }
 
     /** Where completed trades are kept with their items; null for nowhere. */
@@ -352,7 +365,7 @@ public final class TradeManager {
         visit.saving++;
         unanswered.merge(id, 1, Integer::sum);
         // a disabled RoyalSkyblock answers false: the row it restores later is older than this change
-        if (skyblockSave.canConfirm() || SkyblockProfiles.isDown()) {
+        if (skyblockSave.canConfirm() || closed.test(id)) {
             skyblockSave.saveNowAsync(id).thenAccept(saved ->
                     onMainThread(() -> saveAnswered(visit, items, profile, saved)));
             return;
@@ -399,7 +412,7 @@ public final class TradeManager {
     }
 
     private void onMainThread(Runnable task) {
-        if (closed) {
+        if (stopped) {
             return;
         }
         if (Bukkit.isPrimaryThread()) {
@@ -413,7 +426,7 @@ public final class TradeManager {
         UUID id = visit.player.getUniqueId();
         visit.saving--;
         unanswered.computeIfPresent(id, (player, saves) -> saves > 1 ? saves - 1 : null);
-        if (closed) {
+        if (stopped) {
             return;
         }
         if (saved) {
@@ -462,12 +475,17 @@ public final class TradeManager {
     }
 
     /**
-     * Whether a player's owed items must wait: their saves are failing, or RoyalSkyblock is off, so what they
+     * Whether a player's owed items must wait: their saves are failing, or trading is closed, so what they
      * get now might be gone the next time they join.
      */
     public boolean deliveryWaits(Player player) {
         Visit visit = visits.get(player.getUniqueId());
-        return SkyblockProfiles.isDown() || visit != null && visit.player == player && visit.failed;
+        return closed.test(player.getUniqueId()) || visit != null && visit.player == player && visit.failed;
+    }
+
+    /** Whether the player is off this server and every save of theirs is answered. */
+    public boolean isGone(UUID player) {
+        return Bukkit.getPlayer(player) == null && !visits.containsKey(player) && !unanswered.containsKey(player);
     }
 
     /** Ask for a save if the player has items that are not known to be saved. */
@@ -519,7 +537,7 @@ public final class TradeManager {
      * as saved unless saving was already failing.
      */
     public void close() {
-        closed = true;
+        stopped = true;
         Set<UUID> failing = new HashSet<>();
         visits.forEach((player, visit) -> {
             if (visit.failed) {
@@ -664,7 +682,7 @@ public final class TradeManager {
         if (session.state() != TradeSession.State.SETTLING) {
             return Failure.NOT_SETTLING;             // a listener ended the trade
         }
-        if (settle.isCancelled() || SkyblockProfiles.isDown()) {
+        if (settle.isCancelled() || closed.test(pa.getUniqueId()) || closed.test(pb.getUniqueId())) {
             return Failure.STOPPED;
         }
         if (!pa.isOnline() || !pb.isOnline() || pa.isDead() || pb.isDead()) {
@@ -699,8 +717,17 @@ public final class TradeManager {
                 new PaymentJournal.Leg("debit-b", pb.getUniqueId(), coinsB, false),
                 new PaymentJournal.Leg("credit-a", pa.getUniqueId(), paidToA, true),
                 new PaymentJournal.Leg("credit-b", pb.getUniqueId(), paidToB, true));
+        UUID profileA = escrow.profileOf(pa.getUniqueId());
+        UUID profileB = escrow.profileOf(pb.getUniqueId());
+        Map<String, String> context = new HashMap<>();
+        if (profileA != null) {
+            context.put(OWNER_PROFILE, profileA.toString());
+        }
+        if (profileB != null) {
+            context.put(OTHER_PROFILE, profileB.toString());
+        }
         try {
-            payments.begin(attempt, pa.getUniqueId(), pb.getUniqueId(), "trade:" + id, legs, true);
+            payments.begin(attempt, pa.getUniqueId(), pb.getUniqueId(), "trade:" + id, context, legs, true);
         } catch (RuntimeException e) {
             // a timed-out write may still land; nothing was paid, so it must not hold the players later
             payments.discard(attempt);
@@ -765,15 +792,16 @@ public final class TradeManager {
 
         // Reporting is after the fact and must never affect the trade.
         try {
-            log.record(id, pa, pb, toB, toA, coinsA, coinsB);
+            log.record(id, pa, profileA, pb, profileB, toB, toA, coinsA, coinsB);
             if (history != null) {
-                history.record(id, pa, pb, toB, toA, coinsA, coinsB);
+                history.record(id, pa, profileA, pb, profileB, toB, toA, coinsA, coinsB);
             }
-            econGuard.trade(pa, pb, paidToB, paidToA, coinsA - paidToB, coinsB - paidToA, toB, toA);
+            econGuard.trade(pa, profileA, pb, profileB, paidToB, paidToA, coinsA - paidToB, coinsB - paidToA, toB, toA);
         } catch (RuntimeException | LinkageError e) {
             logger.log(java.util.logging.Level.SEVERE, "Trade " + id + " went through but could not be reported", e);
         }
-        Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, paidToA));
+        Bukkit.getPluginManager().callEvent(new TradeCompleteEvent(id, pa, pb, toB, toA, coinsA, paidToA,
+                profileA, profileB));
         return Failure.NONE;
     }
 

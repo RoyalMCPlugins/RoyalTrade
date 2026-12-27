@@ -30,6 +30,7 @@ class EconGuardHookTest {
     final EconGuardHook hook = new EconGuardHook(guard);
     final Player a = player("a");
     final Player b = player("b");
+    static final UUID PROFILE = UUID.randomUUID();
     final List<ItemStack> diamond = List.of(mock(ItemStack.class));
     MockedStatic<TradeLog> texts;         // describing a real item needs a server
 
@@ -56,43 +57,46 @@ class EconGuardHookTest {
     @Test
     void anEconGuardThatValuesItemsGetsOneReport() {
         when(guard.recordTrade(any(), any(), any(), any(), any(), anyDouble(), anyDouble(), any(), any(), any(), any(),
-                any())).thenReturn(true);
-        hook.trade(a, b, 5, 0, 0, 0, List.of(), diamond);
+                any(), any(), any())).thenReturn(true);
+        hook.trade(a, PROFILE, b, null, 5, 0, 0, 0, List.of(), diamond);
         verify(guard).recordTrade(a.getUniqueId(), "a", b.getUniqueId(), "b", "trade", 5, 0, List.of(), null,
-                diamond, "1x DIAMOND", null);
-        verify(guard, never()).recordItems(any(), any(), any(), any(), any(), any(), any(), any());
+                diamond, "1x DIAMOND", null, PROFILE.toString(), null);
+        verify(guard, never()).recordItems(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
         verify(guard, never()).record(any(), any(), any(), any(), anyDouble(), anyBoolean(), anyDouble(), any(), any(),
-                any(), any());
+                any(), any(), any(), any());
     }
 
     @Test
     void anEconGuardWithItemTransfersGetsItemsAndCoinsApart() {
-        when(guard.recordItems(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(true);
-        hook.trade(a, b, 5, 0, 0, 0, List.of(), diamond);
-        verify(guard).recordItems(b.getUniqueId(), "b", a.getUniqueId(), "a", "trade", diamond, "1x DIAMOND", null);
+        when(guard.recordItems(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(true);
+        hook.trade(a, PROFILE, b, null, 5, 0, 0, 0, List.of(), diamond);
+        verify(guard).recordItems(b.getUniqueId(), "b", a.getUniqueId(), "a", "trade", diamond, "1x DIAMOND", null, null,
+                PROFILE.toString());
         verify(guard).record(eq(a.getUniqueId()), any(), any(), any(), eq(5.0), eq(false), anyDouble(), any(), any(),
-                isNull(), any());
+                isNull(), any(), any(), any());
         verify(guard).record(eq(b.getUniqueId()), any(), any(), any(), eq(5.0), eq(true), anyDouble(), any(), any(),
-                isNull(), any());
+                isNull(), any(), any(), any());
     }
 
     @Test
     void anOlderEconGuardGetsTheItemsInTheMoneyRow() {
-        hook.trade(a, b, 0, 0, 0, 0, List.of(), diamond);
+        hook.trade(a, PROFILE, b, null, 0, 0, 0, 0, List.of(), diamond);
         verify(guard).record(eq(a.getUniqueId()), any(), any(), any(), eq(0.0), eq(true), anyDouble(), any(), any(),
-                contains("got 1x DIAMOND"), any());
+                contains("got 1x DIAMOND"), any(), any(), any());
         verify(guard).record(eq(b.getUniqueId()), any(), any(), any(), eq(0.0), eq(true), anyDouble(), any(), any(),
-                contains("gave 1x DIAMOND"), any());
+                contains("gave 1x DIAMOND"), any(), any(), any());
     }
 
     @Test
     void theTaxIsMoneyPaidToTheServer() {
         when(guard.recordTrade(any(), any(), any(), any(), any(), anyDouble(), anyDouble(), any(), any(), any(), any(),
-                any())).thenReturn(true);
-        hook.trade(a, b, 95, 0, 5, 0, List.of(), diamond);
-        verify(guard).recordTrade(any(), any(), any(), any(), any(), eq(95.0), eq(0.0), any(), any(), any(), any(), any());
-        verify(guard).record(a.getUniqueId(), "a", "trade", "trade-tax", 5, false, Double.NaN, null, null, null, null);
+                any(), any(), any())).thenReturn(true);
+        hook.trade(a, PROFILE, b, null, 95, 0, 5, 0, List.of(), diamond);
+        verify(guard).recordTrade(any(), any(), any(), any(), any(), eq(95.0), eq(0.0), any(), any(), any(), any(), any(),
+                any(), any());
+        verify(guard).record(a.getUniqueId(), "a", "trade", "trade-tax", 5, false, Double.NaN, null, null, null, null,
+                PROFILE.toString(), null);
         verify(guard, never()).record(eq(b.getUniqueId()), any(), any(), any(), anyDouble(), anyBoolean(), anyDouble(),
-                any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any());
     }
 }

@@ -50,13 +50,15 @@ public final class TradeLog {
         writer.close(CLOSE_TIMEOUT_MILLIS);
     }
 
-    public void record(UUID sessionId, Player a, Player b,
+    /** The profiles are null without RoyalSkyblock, and then not mentioned. */
+    public void record(UUID sessionId, Player a, UUID profileA, Player b, UUID profileB,
                        List<ItemStack> aGave, List<ItemStack> bGave,
                        double aCoins, double bCoins) {
-        String line = String.format(Locale.ROOT, "%s id=%s %s(%s) gave [%s] + %.2f  <->  %s(%s) gave [%s] + %.2f%n",
+        String line = String.format(Locale.ROOT, "%s id=%s %s(%s) gave [%s] + %.2f  <->  %s(%s) gave [%s] + %.2f%s%n",
                 Instant.now(), sessionId == null ? "?" : sessionId,
                 a.getName(), a.getUniqueId(), describe(aGave), aCoins,
-                b.getName(), b.getUniqueId(), describe(bGave), bCoins);
+                b.getName(), b.getUniqueId(), describe(bGave), bCoins,
+                profileA == null && profileB == null ? "" : "  profiles " + profileA + " " + profileB);
         writer.submit(line);
     }
 

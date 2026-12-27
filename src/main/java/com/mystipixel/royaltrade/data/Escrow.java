@@ -27,6 +27,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -48,13 +49,21 @@ import java.util.stream.Stream;
  * was getting never arrived. {@link Item#saved} tells the two apart.</li>
  * </ul>
  * Where no note can be stored the record is all there is, and it repeats a hand-over rather than lose the item.
+ *
+ * <p>With a shared database, owed items of players who are not here are kept there instead, see {@link OwedSync}.
+ * An item is either in this file or a finished row there: {@code sending} and {@code received} are the steps between.
  */
 public final class Escrow {
 
     private static final int VERSION = 2;
+    // written while items are on their way to or from the database, which version 2 plugins know nothing about
+    private static final int VERSION_MOVING = 3;
     private static final String TRADES = "trades";
     private static final String OWED = "owed";
     private static final String HANDED = "handed";
+    private static final String SENDING = "sending";
+    private static final String RECEIVED = "received";
+    private static final String MOVES = "moves";
     // names used by version 1, which kept plain lists of items
     private static final String V1_HANDED = "handed-over";
     private static final String V1_TRADES = "escrow";
@@ -106,6 +115,21 @@ public final class Escrow {
         DELIVER,
         /** The items are already where they belong. */
         DISCARD
+    }
+
+    /** An owed item on its way to or from the shared database. */
+    public record Parcel(String id, UUID player, UUID profile, ItemStack stack) {
+    }
+
+    /**
+     * What a player was owed on one profile {@code at} this time belongs to another now; {@code to} is null when it is
+     * gone with the profile.
+     */
+    public record Move(String id, long at, UUID player, UUID profile, UUID toPlayer, UUID toProfile) {
+
+        boolean concerns(UUID owner, UUID on) {
+            return owner.equals(player) && profile.equals(on);
+        }
     }
 
     // a write of the file that has not been asked for yet, or its number once it has
@@ -176,6 +200,7 @@ public final class Escrow {
     private final Executor mainThread;
     private final SavedNotes notes;
     private final Codec codec;
+    private final LongSupplier clock;
     private final Disk disk;
     // false until load succeeds, so a failed load never writes an empty store over the real one
     private boolean loaded;
@@ -201,17 +226,33 @@ public final class Escrow {
     private final Set<UUID> unnoted = new HashSet<>();
     // players whose records were settled against the note of the profile they are on
     private final Set<UUID> settled = new HashSet<>();
+    // items an inventory may have after all, because a run was cut short or the player left before a save was
+    // confirmed. The note tells once that inventory is there again
+    private final Set<String> unsure = new HashSet<>();
+
+    // this server's name in the shared database. Kept in this file: a copy of the file is a copy of the items as well
+    private String server = "server-" + UUID.randomUUID();
+    // the shared database may hold items of this server
+    private boolean usesDatabase;
+    // which one it was, null before the first contact
+    private String databaseId;
+    private final Map<UUID, List<Item>> sending = new LinkedHashMap<>();
+    private final Map<UUID, List<Item>> received = new LinkedHashMap<>();
+    // still to be done in the database
+    private final List<Move> moves = new ArrayList<>();
 
     public Escrow(File dataFolder, Logger logger, Executor mainThread, SavedNotes notes) {
-        this(dataFolder, logger, mainThread, notes, YAML_ITEMS, null);
+        this(dataFolder, logger, mainThread, notes, YAML_ITEMS, null, System::currentTimeMillis);
     }
 
-    Escrow(File dataFolder, Logger logger, Executor mainThread, SavedNotes notes, Codec codec, Disk disk) {
+    Escrow(File dataFolder, Logger logger, Executor mainThread, SavedNotes notes, Codec codec, Disk disk,
+           LongSupplier clock) {
         this.file = new File(dataFolder, "escrow.yml");
         this.logger = logger;
         this.mainThread = mainThread;
         this.notes = notes;
         this.codec = codec;
+        this.clock = clock;
         this.disk = disk != null ? disk : new FileDisk(file.toPath(), logger);
     }
 
@@ -272,7 +313,7 @@ public final class Escrow {
             if (file.exists()) {
                 data.load(file);
             }
-            if (data.getInt("version") > VERSION) {
+            if (data.getInt("version") > VERSION_MOVING) {
                 throw new IllegalStateException("escrow.yml was written by a newer RoyalTrade");
             }
             if (!data.contains("version")) {
@@ -292,6 +333,9 @@ public final class Escrow {
     private int loadRecords(YamlConfiguration data, Set<UUID> heldTrades) {
         Set<UUID> unfinished = new HashSet<>();
         earlier = data.getStringList("stores");
+        server = data.getString("server", server);
+        usesDatabase = data.getBoolean("database");
+        databaseId = data.getString("database-id");
         for (String owner : keys(data, OWED)) {
             add(owed, UUID.fromString(owner), items(data.getList(OWED + "." + owner, List.of())));
         }
@@ -326,12 +370,36 @@ public final class Escrow {
                 });
             }
         }
-        int oldest = Stream.of(owed.values().stream(), handed.values().stream(),
-                        trades.values().stream().flatMap(offers -> offers.byOwner.values().stream()))
-                .flatMap(Function.identity()).flatMap(List::stream).filter(Item::noted)
+        for (String section : List.of(SENDING, RECEIVED)) {
+            for (String owner : keys(data, section)) {
+                add(section.equals(SENDING) ? sending : received, UUID.fromString(owner),
+                        items(data.getList(section + "." + owner, List.of())));
+            }
+        }
+        for (Map<?, ?> move : data.getMapList(MOVES)) {
+            moves.add(new Move(String.valueOf(move.get("id")), ((Number) move.get("at")).longValue(), id(move.get("player")), id(move.get("profile")),
+                    id(move.get("to-player")), id(move.get("to-profile"))));
+        }
+        if (!data.getBoolean("clean")) {         // otherwise only those marked in the file are in doubt
+            onRecord().filter(Item::noted).forEach(item -> unsure.add(item.id()));
+        }
+        // one of a held trade may be in the other player's note, whatever its own owner's profile could do
+        int oldest = Stream.concat(Stream.concat(owed.values().stream(), handed.values().stream())
+                                .flatMap(List::stream).filter(Item::noted),
+                        trades.values().stream().flatMap(offers -> offers.byOwner.values().stream()).flatMap(List::stream))
                 .mapToInt(item -> earlier.indexOf(item.id().split("-")[0])).max().orElse(-1);
         earlier = List.copyOf(earlier.subList(0, oldest + 1));
         return unfinished.size();
+    }
+
+    private static UUID id(Object stored) {
+        return stored == null ? null : UUID.fromString(stored.toString());
+    }
+
+    // everything whose place an inventory's note can still change
+    private Stream<Item> onRecord() {
+        return Stream.concat(Stream.concat(owed.values().stream(), handed.values().stream()),
+                trades.values().stream().flatMap(offers -> offers.byOwner.values().stream())).flatMap(List::stream);
     }
 
     private int loadV1(YamlConfiguration data, Set<UUID> heldTrades) throws IOException {
@@ -393,17 +461,28 @@ public final class Escrow {
                 throw new IllegalStateException("an item can't be read: " + entry);
             }
             Map<?, ?> map = (Map<?, ?>) entry;
-            Object profile = map.get("profile");
-            out.add(new Item(String.valueOf(map.get("id")), stack,
-                    profile == null ? null : UUID.fromString(profile.toString()),
-                    Boolean.TRUE.equals(map.get("noted")), Boolean.TRUE.equals(map.get("saved")), null));
+            Item item = new Item(String.valueOf(map.get("id")), stack, id(map.get("profile")),
+                    Boolean.TRUE.equals(map.get("noted")), Boolean.TRUE.equals(map.get("saved")), null);
+            out.add(item);
+            if (Boolean.TRUE.equals(map.get("doubt"))) {
+                unsure.add(item.id());
+            }
         }
         return out;
     }
 
-    private String snapshot() {
+    private String snapshot(boolean clean) {
         YamlConfiguration data = new YamlConfiguration();
-        data.set("version", VERSION);
+        boolean moving = !sending.isEmpty() || !received.isEmpty() || !moves.isEmpty();
+        data.set("version", moving ? VERSION_MOVING : VERSION);
+        data.set("server", server);
+        if (usesDatabase) {
+            data.set("database", true);
+        }
+        data.set("database-id", databaseId);
+        if (clean) {
+            data.set("clean", true);
+        }
         data.set("stores", Stream.concat(Stream.of(store), earlier.stream()).toList());
         trades.forEach((trade, offers) -> offers.profiles.forEach((owner, profile) -> {
             String path = TRADES + "." + trade + "." + owner;
@@ -413,11 +492,29 @@ public final class Escrow {
         }));
         owed.forEach((owner, items) -> data.set(OWED + "." + owner, stored(items)));
         handed.forEach((owner, items) -> data.set(HANDED + "." + owner, stored(items)));
-        if (!trades.isEmpty() || !owed.isEmpty() || !handed.isEmpty()) {
+        sending.forEach((owner, items) -> data.set(SENDING + "." + owner, stored(items)));
+        received.forEach((owner, items) -> data.set(RECEIVED + "." + owner, stored(items)));
+        if (!moves.isEmpty()) {
+            data.set(MOVES, moves.stream().map(Escrow::stored).toList());
+        }
+        if (moving || !trades.isEmpty() || !owed.isEmpty() || !handed.isEmpty()) {
             // a version 1 plugin would take this file for an empty one and write over it. This stops it at its start
             data.set(V1_TRADES + ".this file needs a newer RoyalTrade", true);
         }
         return data.saveToString();
+    }
+
+    private static Map<String, Object> stored(Move move) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", move.id());
+        map.put("at", move.at());
+        map.put("player", move.player().toString());
+        map.put("profile", move.profile().toString());
+        if (move.toPlayer() != null) {
+            map.put("to-player", move.toPlayer().toString());
+            map.put("to-profile", move.toProfile().toString());
+        }
+        return map;
     }
 
     private List<Map<String, Object>> stored(List<Item> items) {
@@ -429,6 +526,9 @@ public final class Escrow {
             }
             map.put("noted", item.noted());
             map.put("saved", item.saved());
+            if (unsure.contains(item.id())) {
+                map.put("doubt", true);
+            }
             map.put("item", codec.write(item.stack()));
             return map;
         }).toList();
@@ -494,6 +594,7 @@ public final class Escrow {
                 note.out().addAll(Note.parse(before).out());
             }
         }
+        settleOwn(player, profile);
         List<Item> wasOwed = owed.getOrDefault(player, List.of());
         List<Item> wasHanded = handed.getOrDefault(player, List.of());
         List<Item> nowOwed = new ArrayList<>();
@@ -502,7 +603,10 @@ public final class Escrow {
             for (Item item : list) {
                 if (!onNote(item, profile)) {
                     (list == wasOwed ? nowOwed : nowHanded).add(item);
-                } else if (note.in().contains(item.id())) {
+                    continue;
+                }
+                unsure.remove(item.id());
+                if (note.in().contains(item.id())) {
                     nowHanded.add(item);     // the row it was read from may still be on its way to the store
                 } else if (note.out().contains(item.id()) || item.saved()) {
                     nowOwed.add(item);
@@ -527,6 +631,41 @@ public final class Escrow {
             put(handed, player, nowHanded);
             staged = true;
         }
+    }
+
+    // Items of a time without RoyalSkyblock, whose note is in the player's own file. RoyalSkyblock took over the
+    // inventory saved with it, so what that has is not owed.
+    private void settleOwn(UUID player, UUID profile) {
+        Predicate<Item> own = item -> !Objects.equals(item.profile(), profile)
+                && (onNote(item, null) || onNote(item, SavedNotes.WITHOUT_PROFILES));
+        if (Stream.of(owed, handed).flatMap(map -> map.getOrDefault(player, List.of()).stream()).noneMatch(own)) {
+            return;
+        }
+        Note note = new Note(new HashSet<>(), new HashSet<>());
+        for (String run : Stream.concat(Stream.of(store), earlier.stream()).toList()) {
+            String text = notes.readOwn(player, key(run));
+            if (text == null) {
+                return;
+            }
+            note.in().addAll(Note.parse(text).in());
+            note.out().addAll(Note.parse(text).out());
+        }
+        List<Item> nowOwed = new ArrayList<>();
+        for (Map<UUID, List<Item>> records : List.of(owed, handed)) {
+            for (Item item : records.getOrDefault(player, List.of())) {
+                if (!own.test(item)) {
+                    continue;
+                }
+                unsure.remove(item.id());
+                if (!note.in().contains(item.id()) && (note.out().contains(item.id()) || item.saved())) {
+                    nowOwed.add(item.of(item.profile(), false, next));
+                }
+            }
+            put(records, player, records.getOrDefault(player, List.of()).stream()
+                    .filter(own.negate()).toList());
+        }
+        add(owed, player, nowOwed);
+        staged = true;
     }
 
     private void writeNote(UUID player) {
@@ -848,6 +987,12 @@ public final class Escrow {
         flush();
     }
 
+    /** The profile the player is on, null without profiles. */
+    public UUID profileOf(UUID player) {
+        UUID profile = notes.profile(player);
+        return SavedNotes.WITHOUT_PROFILES.equals(profile) ? null : profile;
+    }
+
     // ---- items owed
 
     // items of another profile wait until the player is on it. Without profiles there is only one inventory
@@ -873,13 +1018,17 @@ public final class Escrow {
 
     /**
      * Staff let a player collect items that wait on a profile that is gone. On one that {@code exist}s they stay: only
-     * its own inventory can tell whether it has them already. Returns how many stacks were freed.
+     * its own inventory can tell whether it has them already. {@code doubtful} also frees items that the inventory of
+     * the profile that is gone may have had, see {@link #doubtful}. Returns how many stacks were freed.
      */
-    public int freeFromProfile(UUID player, Set<UUID> exist) {
+    public int freeFromProfile(UUID player, Set<UUID> exist, boolean doubtful) {
         List<Item> after = new ArrayList<>();
         int freed = 0;
         for (Item item : owed.getOrDefault(player, List.of())) {
-            boolean free = item.saved() && !deliverable(item, player) && !exist.contains(item.profile());
+            boolean free = (doubtful || isCertain(item)) && !deliverable(item, player) && !exist.contains(item.profile());
+            if (free) {
+                unsure.remove(item.id());
+            }
             after.add(free ? item.of(null, false, next) : item);
             freed += free ? 1 : 0;
         }
@@ -888,6 +1037,26 @@ public final class Escrow {
             save();
         }
         return freed;
+    }
+
+    // no saved inventory can have it
+    private boolean isCertain(Item item) {
+        return item.saved() && !unsure.contains(item.id());
+    }
+
+    /**
+     * What a player is owed on profiles that don't {@code exist}, but that was perhaps in the inventory of that
+     * profile already when a crash came in between. Whoever got that inventory has it then.
+     */
+    public List<ItemStack> doubtful(UUID player, Set<UUID> exist) {
+        return stacks(owed.getOrDefault(player, List.of()).stream().filter(item -> !isCertain(item)
+                && !deliverable(item, player) && !exist.contains(item.profile())));
+    }
+
+    /** The same on one profile. */
+    public List<ItemStack> doubtful(UUID player, UUID profile) {
+        return stacks(owed.getOrDefault(player, List.of()).stream()
+                .filter(item -> !isCertain(item) && profile.equals(item.profile())));
     }
 
     private static List<ItemStack> stacks(Stream<Item> items) {
@@ -922,16 +1091,17 @@ public final class Escrow {
         return moved;
     }
 
-    // An item without a profile is about to go to this one. That must be on disk first, or a crash would leave a
+    // An item without a profile, or of one from before RoyalSkyblock was removed, is about to go to this one. That must be on disk first, or a crash would leave a
     // note nobody looks for it in. False if it could not be written.
     private boolean bind(UUID player) {
         List<Item> all = owed.getOrDefault(player, List.of());
-        if (all.stream().allMatch(item -> item.noted() || !deliverable(item, player))) {
+        UUID profile = notes.profile(player);
+        if (all.stream().allMatch(item -> onNote(item, profile) || !deliverable(item, player))) {
             return true;
         }
-        UUID profile = notes.profile(player);
-        put(owed, player, all.stream().map(item -> item.noted() || !deliverable(item, player) ? item
-                : item.of(profile, true, next)).toList());
+        // with an id of this run, because ids tell which run's notes to look in
+        put(owed, player, all.stream().map(item -> onNote(item, profile) || !deliverable(item, player) ? item
+                : new Item(newId(), item.stack(), profile, true, true, next)).toList());
         save();
         try {
             flush();
@@ -940,6 +1110,197 @@ public final class Escrow {
             put(owed, player, all);              // or the next try would take it for written
             logger.log(Level.WARNING, "Could not write escrow.yml; what " + player + " is owed waits", e);
             return false;
+        }
+    }
+
+    // ---- the shared database
+
+    long now() {
+        return clock.getAsLong();
+    }
+
+    public String server() {
+        return server;
+    }
+
+    public boolean usesDatabase() {
+        return usesDatabase;
+    }
+
+    /** Remembers whether the shared database may hold items, for a start with other settings. */
+    public void usesDatabase(boolean uses) {
+        if (usesDatabase != uses) {
+            usesDatabase = uses;
+            databaseId = uses ? databaseId : null;
+            save();
+        }
+    }
+
+    /** The id of the database this file was last in step with, or null. */
+    public String databaseId() {
+        return databaseId;
+    }
+
+    public void databaseId(String id) {
+        if (!id.equals(databaseId)) {
+            databaseId = id;
+            staged = true;
+        }
+    }
+
+    /** Whether items are between this file and the database. */
+    public boolean isMoving() {
+        return !sending.isEmpty() || !received.isEmpty() || !moves.isEmpty();
+    }
+
+    /** Whether anything on record belongs to a profile. */
+    public boolean hasProfileItems() {
+        return Stream.concat(onRecord(), Stream.of(sending, received).flatMap(map -> map.values().stream())
+                .flatMap(List::stream)).anyMatch(item -> item.profile() != null);
+    }
+
+    /**
+     * Takes up to {@code most} owed items of players who are {@code away} out of reach, to go to the database. Only
+     * items that no saved inventory can still have. Not on disk yet, see {@link #saveStaged}.
+     */
+    public void send(Predicate<UUID> away, Set<String> except, int most) {
+        int left = most;
+        for (UUID player : List.copyOf(owed.keySet())) {
+            if (left <= 0 || !away.test(player)) {
+                continue;
+            }
+            List<Item> go = owed.get(player).stream().filter(item -> isCertain(item) && onDisk(item.savedIn()) && !except.contains(item.id())).limit(left).toList();
+            if (!go.isEmpty()) {
+                put(owed, player, owed.get(player).stream().filter(item -> !go.contains(item)).toList());
+                add(sending, player, go);
+                left -= go.size();
+                staged = true;
+            }
+        }
+    }
+
+    public List<Parcel> sending() {
+        return parcels(sending);
+    }
+
+    public List<Parcel> received() {
+        return parcels(received);
+    }
+
+    private static List<Parcel> parcels(Map<UUID, List<Item>> from) {
+        return from.entrySet().stream().flatMap(entry -> entry.getValue().stream()
+                .map(item -> new Parcel(item.id(), entry.getKey(), item.profile(), item.stack()))).toList();
+    }
+
+    /** The database has these now. */
+    public void sent(Set<String> ids) {
+        take(sending, ids);
+    }
+
+    /** These can't go to the database and were never offered to it: owed here as before. */
+    public void notSent(Set<String> ids) {
+        take(sending, ids).forEach((player, items) -> add(owed, player, items));
+    }
+
+    /**
+     * Items claimed in the database. They may be handed over once it has let go of them, see {@link #arrived}. False
+     * if some are not wanted, because their profile was deleted since they were asked for.
+     */
+    public boolean receive(List<Parcel> parcels) {
+        boolean all = true;
+        for (Parcel parcel : parcels) {
+            UUID player = parcel.player();
+            UUID profile = parcel.profile();
+            for (Move move : moves) {
+                if (player != null && move.concerns(player, profile)) {
+                    player = move.toPlayer();
+                    profile = move.toProfile();
+                }
+            }
+            if (player == null) {
+                all = false;
+                continue;
+            }
+            add(received, player, List.of(new Item(parcel.id(), parcel.stack(), profile, false, true, null)));
+            staged = true;
+        }
+        return all;
+    }
+
+    /** The database has let go of these, so they are owed here. */
+    public void arrived(Set<String> ids) {
+        // with an id of this run, because ids tell which run's notes to look in
+        take(received, ids).forEach((player, items) -> add(owed, player, items.stream()
+                .map(item -> new Item(newId(), item.stack(), item.profile(), false, true, next)).toList()));
+    }
+
+    private Map<UUID, List<Item>> take(Map<UUID, List<Item>> from, Set<String> ids) {
+        Map<UUID, List<Item>> taken = new LinkedHashMap<>();
+        for (UUID player : List.copyOf(from.keySet())) {
+            List<Item> gone = from.get(player).stream().filter(item -> ids.contains(item.id())).toList();
+            if (!gone.isEmpty()) {
+                taken.put(player, gone);
+                put(from, player, from.get(player).stream().filter(item -> !ids.contains(item.id())).toList());
+                staged = true;
+            }
+        }
+        return taken;
+    }
+
+    // ---- profiles that change hands
+
+    /**
+     * What this player is owed on this profile goes to another, or is gone when {@code toPlayer} is null. On disk
+     * when this returns. An item that a crash left in doubt stays where it is, for staff: the inventory that could
+     * tell has changed hands as well. Returns what was moved or deleted.
+     */
+    public List<ItemStack> changeHands(UUID player, UUID profile, UUID toPlayer, UUID toProfile) {
+        Move move = new Move(UUID.randomUUID().toString(), now(), player, profile, toPlayer, toProfile);
+        List<ItemStack> moved = new ArrayList<>();
+        Predicate<Item> which = item -> move.concerns(player, item.profile())
+                && (toPlayer == null || !unsure.contains(item.id()));
+        for (Map<UUID, List<Item>> records : List.of(owed, sending, received)) {
+            List<Item> go = records.getOrDefault(player, List.of()).stream().filter(which).toList();
+            if (go.isEmpty()) {
+                continue;
+            }
+            put(records, player, records.get(player).stream().filter(item -> !go.contains(item)).toList());
+            if (toPlayer != null) {
+                add(records, toPlayer, go.stream().map(item -> item.of(toProfile, false, next)).toList());
+            }
+            go.forEach(item -> moved.add(item.stack()));
+        }
+        // what was in the profile's inventory went with it
+        drop(player, which);
+        List<Item> doubtful = handed.getOrDefault(player, List.of()).stream()
+                .filter(item -> move.concerns(player, item.profile())).toList();
+        if (!doubtful.isEmpty()) {
+            put(handed, player, handed.get(player).stream().filter(item -> !doubtful.contains(item)).toList());
+            add(owed, player, doubtful);
+        }
+        if (player.equals(toPlayer)) {
+            // a held trade gives back to, and is delivered to, where they are now
+            trades.values().forEach(offers -> offers.profiles.computeIfPresent(player,
+                    (owner, on) -> on.equals(profile) ? toProfile : on));
+            trades.values().forEach(offers -> offers.byOwner.computeIfPresent(player, (owner, items) -> items.stream()
+                    .map(item -> which.test(item) ? item.of(toProfile, false, next) : item).toList()));
+        }
+        if (usesDatabase) {
+            moves.add(move);
+        }
+        save();
+        flush();
+        return moved;
+    }
+
+    public List<Move> moves() {
+        return List.copyOf(moves);
+    }
+
+    /** These are done in the database too. */
+    public void moved(Collection<Move> done) {
+        if (moves.removeAll(done)) {
+            staged = true;
         }
     }
 
@@ -973,18 +1334,24 @@ public final class Escrow {
      */
     public boolean saved(UUID player, Set<String> asked, boolean sameProfile) {
         boolean changed = drop(player, item -> asked.contains(with(item)) && (sameProfile || !item.noted()));
-        Function<List<Item>, List<Item>> confirm = items -> items.stream()
-                .map(item -> !item.saved() && asked.contains(without(item)) && (sameProfile || !item.noted())
-                        ? item.saved(next) : item).toList();
+        Function<List<Item>, List<Item>> confirm = items -> items.stream().map(item -> {
+            if (item.saved() || !asked.contains(without(item)) || !sameProfile && item.noted()) {
+                return item;
+            }
+            unsure.remove(item.id());
+            return item.saved(next);
+        }).toList();
         List<Item> mine = owed.getOrDefault(player, List.of());
-        if (!confirm.apply(mine).equals(mine)) {
-            put(owed, player, confirm.apply(mine));
+        List<Item> now = confirm.apply(mine);
+        if (!now.equals(mine)) {
+            put(owed, player, now);
             changed = true;
         }
         for (Offers offers : trades.values()) {
             List<Item> offered = offers.byOwner.getOrDefault(player, List.of());
-            if (!confirm.apply(offered).equals(offered)) {
-                offers.byOwner.put(player, confirm.apply(offered));
+            now = confirm.apply(offered);
+            if (!now.equals(offered)) {
+                offers.byOwner.put(player, now);
                 changed = true;
             }
         }
@@ -1001,7 +1368,10 @@ public final class Escrow {
         if (gone.isEmpty()) {
             return false;
         }
-        gone.forEach(item -> retire(player, item));
+        gone.forEach(item -> {
+            unsure.remove(item.id());
+            retire(player, item);
+        });
         put(handed, player, mine.stream().filter(which.negate()).toList());
         staged = true;
         return true;
@@ -1045,12 +1415,15 @@ public final class Escrow {
     }
 
     /**
-     * The player is leaving with these items. What they no longer carry was dropped, stored or spent: it is
-     * somewhere else, and must not be owed again if their last save fails.
+     * The player is leaving with these items. A note tells later whether the last save came through; if not, they
+     * have the inventory from before the hand-over and are still owed the item. Without a note, what they no longer
+     * carry was dropped, stored or spent: it is somewhere else, and must not be owed again.
      */
     public void leaving(UUID player, List<ItemStack> carried) {
         settled.remove(player);
         noteworthy.remove(player);
+        Stream.concat(handed.getOrDefault(player, List.of()).stream(), given(player).filter(item -> !item.saved()))
+                .filter(Item::noted).forEach(item -> unsure.add(item.id()));
         UUID profile = notes.profile(player);
         List<Item> mine = handed.getOrDefault(player, List.of());
         if (mine.isEmpty()) {
@@ -1059,8 +1432,8 @@ public final class Escrow {
         int[] amounts = carried.stream().mapToInt(stack -> stack == null ? 0 : stack.getAmount()).toArray();
         List<Item> after = new ArrayList<>();
         for (Item item : mine) {
-            if (!Objects.equals(item.profile(), profile)) {
-                after.add(item);             // in another profile's inventory
+            if (item.noted() || !Objects.equals(item.profile(), profile)) {
+                after.add(item);             // or in another profile's inventory
                 continue;
             }
             int wanted = item.stack().getAmount();
@@ -1068,9 +1441,7 @@ public final class Escrow {
             for (int i = 0; i < amounts.length && found < wanted; i++) {
                 if (amounts[i] > 0 && item.stack().isSimilar(carried.get(i))) {
                     int take = Math.min(amounts[i], wanted - found);
-                    // the same item can be on record twice after going in and out of an offer. The note tells which
-                    // of the two counts, so with one both stay
-                    amounts[i] -= item.noted() ? 0 : take;
+                    amounts[i] -= take;
                     found += take;
                 }
             }
@@ -1078,8 +1449,6 @@ public final class Escrow {
                 after.add(item);
             } else if (found > 0) {
                 after.add(item.amount(found));
-            } else {
-                retire(player, item);
             }
         }
         if (!after.equals(mine)) {
@@ -1090,6 +1459,9 @@ public final class Escrow {
 
     /** The server stops, and saves everyone while stopping. {@code failing} are players whose saves went wrong. */
     public void stopping(Set<UUID> failing) {
+        // nobody hears any more whether the final save went well
+        Stream.concat(handed.values().stream().flatMap(List::stream), onRecord().filter(item -> !item.saved()))
+                .filter(Item::noted).forEach(item -> unsure.add(item.id()));
         for (UUID player : List.copyOf(handed.keySet())) {
             // with a note the next start can tell; without one the final save is trusted
             if (failing.contains(player)) {
@@ -1126,7 +1498,7 @@ public final class Escrow {
     public void close() {
         if (loaded) {
             try {
-                disk.await(save(), FLUSH_TIMEOUT_MILLIS);
+                disk.await(save(true), FLUSH_TIMEOUT_MILLIS);
             } catch (UncheckedIOException | IllegalStateException e) {
                 logger.log(Level.SEVERE, "Could not write escrow.yml on shutdown; the last escrow change may be lost", e);
             }
@@ -1136,7 +1508,17 @@ public final class Escrow {
 
     // serialised here on the main thread so the snapshot is consistent; written in the background
     private long save() {
-        long seq = disk.submit(snapshot());
+        return save(false);
+    }
+
+    /** Writes the current state again, for one that may have failed. */
+    public void rewrite() {
+        save();
+    }
+
+    // clean: nothing happens after it, so the next start need not doubt what it says
+    private long save(boolean clean) {
+        long seq = disk.submit(snapshot(clean));
         next.seq = seq;
         next = new Write();
         staged = false;
