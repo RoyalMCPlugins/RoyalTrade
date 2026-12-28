@@ -1,3 +1,11 @@
+## 2026.52.3 - 2026-12-27
+
+### Before you update
+- Nothing to do. No settings or saved data change.
+
+### Fixes
+- When a trade is held because its payment couldn't be confirmed, the console now links the [guide](https://github.com/RoyalMCPlugins/RoyalTrade/blob/main/docs/payment-recovery.md) that says what to do. Before, it named a file that isn't on your server.
+
 ## 2026.52.2 - 2026-12-26
 
 ### Before you update
