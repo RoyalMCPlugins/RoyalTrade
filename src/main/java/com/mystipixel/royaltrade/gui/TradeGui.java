@@ -1,5 +1,6 @@
 package com.mystipixel.royaltrade.gui;
 
+import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
 import com.mystipixel.royaltrade.config.TradeRules;
 import com.mystipixel.royaltrade.hooks.BazaarPrices;
 import com.mystipixel.royaltrade.hooks.EconomyHook;
@@ -38,6 +39,7 @@ public final class TradeGui {
     private final Supplier<TradeRules> rules;
     private final MessageManager messages;
     private final BazaarPrices bazaar;
+    private final RoyalItemsCheck royalItems = new RoyalItemsCheck();
     // the value of an offer until it changes: windows are redrawn every second
     private record Valued(List<ItemStack> items, double value) {
     }
@@ -187,10 +189,11 @@ public final class TradeGui {
         if (meta == null || !meta.hasDisplayName() || !meta.getPersistentDataContainer().isEmpty()) {
             return stack;
         }
+        ItemStack shown = royalItems.icon(stack);
+        meta = shown.getItemMeta();
         List<Component> lore = new ArrayList<>(meta.hasLore() ? meta.lore() : List.of());
         lore.add(Text.chat(messages.raw("warn-renamed")).append(Component.translatable(stack.translationKey())));
         meta.lore(lore);
-        ItemStack shown = stack.clone();
         shown.setItemMeta(meta);
         return shown;
     }
