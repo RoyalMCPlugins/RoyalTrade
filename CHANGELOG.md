@@ -1,3 +1,11 @@
+## 2026.52.4 - 2026-12-27
+
+### Before you update
+- Nothing to do. No settings change.
+
+### Fixes
+- With RoyalItems 2026.52.4, or 2026.52.2 and 2026.52.3 with `look: sent`, a renamed item in the trade menu shows the RoyalItems lines above the "Renamed item" warning. The warning needs `scam-warnings: true`.
+
 ## 2026.52.3 - 2026-12-27
 
 ### Before you update
